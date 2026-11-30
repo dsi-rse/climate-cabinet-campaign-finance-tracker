@@ -66,8 +66,8 @@ BUSINESS = {
 }
 PAC = {
     "entIdFrom": "70003",
-    "entityTypeCode": "IC",
-    "entityTypeDescr": "Independent Committee",
+    "entityTypeCode": "CM",
+    "entityTypeDescr": "Committee",
     "entityName": "Sample Industry PAC",
     "entityFullName": "Sample Industry PAC",
     "entityCommitteeId": "80002",
@@ -206,9 +206,9 @@ COMMITTEE_EXPENDITURES = [
         **BUSINESS,
         purposeDescr="Mailers",
         transTypeCode="17",
-        transTypeDescr="Independent Expenditures",
+        transTypeDescr="Independent Expenditure",
         lineItemCompositeCode="17,C6,B",
-        lineItemCompositeDescr="Independent Expenditures",
+        lineItemCompositeDescr="Independent Expenditure",
         candidateIssue="Testperson, Jane M",
     ),
     expenditure("2000012", "75.25", "10/02/2024", **COMMITTEE, **BUSINESS),
