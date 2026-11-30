@@ -1,0 +1,4 @@
+"ScheduleDId","ReportId","CommitteeContactId","FirstName","MiddleName","LastOrCompanyName","Prefix","Suffix","AddressLine1","AddressLine2","City","StateCode","ZipCode","IsIndividual","TransactionDate","Amount","AuthorizingName","ItemOrService","ScheduleId","ReportUID"
+"7300001","900001","5006","","","Example Print Shop","","","5 Ink Way","","Richmond","VA","23219","False","07/23/2023","640.00","Jane Testperson","Palm cards","","{00000000-0000-0000-0000-000000000011}"
+"7300002","900002","5008","Dana","","Staffer","","","9 Work St","","Alexandria","VA","22314","True","09/30/2023","2500.00","PAC Treasurer","Consulting","","{00000000-0000-0000-0000-000000000012}"
+"7300003","900003","5009","","","Example Diner","","","1 Pie Pl","","Norfolk","VA","23510","False","01/10/2024","12.50","Sam Sample","Meals","","{00000000-0000-0000-0000-000000000013}"

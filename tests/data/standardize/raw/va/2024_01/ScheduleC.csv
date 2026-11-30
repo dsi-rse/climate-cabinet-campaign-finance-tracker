@@ -1,0 +1,4 @@
+"ReportId","CommitteeContactId","FirstName","MiddleName","LastOrCompanyName","Prefix","Suffix","AddressLine1","AddressLine2","City","StateCode","ZipCode","IsIndividual","TransactionDate","Amount","ScheduleCId","ReceiptType","ScheduleId","ReportUID"
+"900001","5005","","","Example Credit Union","","","PO Box 9","","Waynesboro","VA","22980","False","12/31/2023","1.25","7200001","Interest","","{00000000-0000-0000-0000-000000000011}"
+"900002","5006","","","Example Print Shop","","","5 Ink Way","","Richmond","VA","23219","False","11/20/2023","75.00","7200002","Refund","","{00000000-0000-0000-0000-000000000012}"
+"900003","5007","Pat","","Vendor","","","8 Main St","","Norfolk","VA","23510","True","01/05/2024","20.00","7200003","returned deposit","","{00000000-0000-0000-0000-000000000013}"
