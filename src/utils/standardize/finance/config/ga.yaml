@@ -34,8 +34,9 @@
 #   amount and payee, plus one child row per end recipient (10,826 child rows
 #   in 2026) with the same id, a blank Transaction Amount and the end
 #   recipient's name and amount. The amounts therefore sum correctly over all
-#   rows; the child rows have no amount of their own and normalize drops them
-#   because amount is required. Ids do not repeat across the two files or
+#   rows; the child rows have no amount of their own and go through normalize
+#   and clean with a null amount (2,147 of the 9,076 rows of the 2025 file).
+#   Ids do not repeat across the two files or
 #   across the 2025 and 2026 files, so they are mapped to source_identifier.
 # - Direction is signalled by Transaction Type: "Return Contribution" (1,251
 #   rows in 2026, every amount in parentheses) and "Loan Payment" (113 rows) are
@@ -52,13 +53,14 @@
 #   push a record over the column count (4 rows in 2026 expenditures). The
 #   over-long rows are skipped by on_bad_lines; the halves of a split record
 #   are read as two short rows, whose values land in coerced_values.csv
-#   (an "Amended" value that is not Y or N, a date in a type column) and whose
-#   missing amount gets them dropped by normalize.
+#   (an "Amended" value that is not Y or N, a date in a type column) and
+#   which keep a null amount through normalize and clean.
 # - "Unitemized Contribution" rows (334,907 of 595,282 in 2026, $7.65M of
 #   $652M) and the blank-type "Interest Earned" rows have no contributor at all
-#   (one row per small receipt, no name, type or address), so normalize drops
-#   them for want of a donor. Keeping them would need a config feature for a
-#   placeholder counterparty:
+#   (one row per small receipt, no name, type or address), so they go through
+#   normalize and clean with no donor (donor_id is null on 16,286 of the
+#   32,633 rows of the 2025 file). Giving them one would need a config feature
+#   for a placeholder counterparty:
 #   https://github.com/dsi-rse/climate-cabinet-campaign-finance-tracker/issues/186
 # - Not expressible in the config, so left unmapped and noted on the column:
 #   in-kind is only in Transaction Sub Type while Transaction Type (which also
