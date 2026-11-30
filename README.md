@@ -1,6 +1,6 @@
 # Climate Cabinet Campaign Finance Tracker
 
-This package provides tools for collecting and processing state campaign finance data. Currently the package supports Arizona, Michigan, Minnesota, Pennsylvania, and Texas. To request another state, please open an issue. To add another state yourself, see [Adding a new state](./CONTRIBUTING.md#adding-a-new-state).
+This package provides tools for collecting and processing state campaign finance data. Currently the package supports Arizona, Georgia, Michigan, Minnesota, Pennsylvania, and Texas. To request another state, please open an issue. To add another state yourself, see [Adding a new state](./CONTRIBUTING.md#adding-a-new-state).
 
 This package was developed at the Data Science Institute at the University of Chicago in partnership with Climate Cabinet. 
 

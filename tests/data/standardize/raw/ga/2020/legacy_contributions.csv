@@ -1,0 +1,4 @@
+"FilerID","Type","LastName","FirstName","Address","City","State","Zip","PAC","Occupation","Employer","Date","Election","Election_Year","Cash_Amount","In_Kind_Amount","In_Kind_Description","Candidate_FirstName","Candidate_MiddleName","Candidate_LastName","Candidate_Suffix","Committee_Name"
+"C2019000990","Monetary","Testperson","Jane ","6140 Example Court","Norcross","GA","30092","","Retired","None","1/2/2020 12:00:00 AM","Primary","2020","500.0000","0.0000","","Sam","Q","Sample","","Sam Sample for State House, Inc."
+"C2019000990","In-Kind","Example Print Shop","","10 Market St","Athens","GA","30601","","","","1/5/2020 12:00:00 AM","Primary","2020","0.0000","125.5000","Yard signs","Sam","Q","Sample","","Sam Sample for State House, Inc."
+"NC2018000098","Monetary","Example Industry PAC, Inc.","","PO Box 6893","Gainesville","GA","30504","","","","9/18/2020 12:00:00 AM","General","2020","250.0000","0.0000","","","","","","Example Leadership Fund"

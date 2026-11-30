@@ -4,7 +4,7 @@ This file is for coding agents (and people in a hurry). It says how to run thing
 
 ## What this is
 
-A pipeline that turns state campaign-finance filings into one linked database: `cft collect` downloads a state's raw files, `cft standardize` maps them to one schema through a per-state YAML config, `cft normalize` splits them into the tables in `src/utils/table.yaml`, `cft clean` fills gaps and fixes types, `cft link` finds the same person or organization across records, and `cft classify` will label entities (it is a stub today). Five states are supported: Arizona, Michigan, Minnesota, Pennsylvania, Texas. Adding a state means writing a collector and a config, not pipeline code.
+A pipeline that turns state campaign-finance filings into one linked database: `cft collect` downloads a state's raw files, `cft standardize` maps them to one schema through a per-state YAML config, `cft normalize` splits them into the tables in `src/utils/table.yaml`, `cft clean` fills gaps and fixes types, `cft link` finds the same person or organization across records, and `cft classify` will label entities (it is a stub today). Six states are supported: Arizona, Georgia, Michigan, Minnesota, Pennsylvania, Texas. Adding a state means writing a collector and a config, not pipeline code.
 
 ## Setup and commands
 
