@@ -34,23 +34,31 @@ filer side:
   end closed connection without response" after about five minutes, even
   for one amount range), so committees are fetched the way the site's
   "Committee" search type does it: the year's committee list
-  (listFinancialCommitteeResults, 488 committees for 2024), then for each
-  committee a POST to viewFinancialEntities and its rows from
-  listViewFinancialEntityResults. Those rows don't carry the committee's
-  name, type or the election year (the page shows them from the search),
-  so the collector fills those columns from the committee list and the
-  year searched.
+  (listFinancialCommitteeResults, 98 committees for 2013, 488 for 2024),
+  then for each committee a POST to viewFinancialEntities and its rows
+  from listViewFinancialEntityResults. Those rows are the committee's
+  whole history, whatever year was searched (the 98 committees listed for
+  2013 returned 112,044 contributions dated 2010 to 2026), and don't carry
+  the committee's name, type or registration year (the page shows them
+  from the list). So each committee is fetched once per run, however many
+  of the requested years list it, its rows get the committee columns from
+  the list, and they are written to the folder of the year in their own
+  date (datePaidStr), a row with no date to "undated/". Run the whole
+  range of years in one go: a run replaces the year files it writes, with
+  rows from the committees the requested years listed.
 
 The CSV columns are the record's fields, flattened, named as CERS names
 them (see FIELDS). Phone numbers and e-mail addresses in the entity record
 are not kept.
 
 Data notes, from the search pages and the JSON (2026-11):
-- A search is for an election year (the cycle the filer registered for),
-  not a calendar year: the 2024 candidate contributions run from 2023 into
-  2025. The year folder is the election year searched. Continuing
-  committees (independent, party, federal) are listed with electionYear
-  2000 in the committee list, so the searched year is written instead.
+- A candidate search is for an election year (the cycle the candidate
+  registered for), not a calendar year: the 2024 candidate contributions
+  run from 2023 into 2025, and 680 of 2013's 685 are dated 2013. The
+  candidate files' year folder is the election year searched; the
+  committee files' is the transaction's own year (above). Continuing
+  committees (independent, party, federal) have electionYear 2000 in the
+  committee list, which the site hides; it is written as is.
 - The search's "Reporting Date Range" filters on reporting periods, not on
   transaction dates (October 2024 returned 55 of the year's 76,622 rows), so
   it is not used; dates the server can't parse are silently ignored.
@@ -63,14 +71,17 @@ Data notes, from the search pages and the JSON (2026-11):
 - Contributions of $35 or less need not be itemized in Montana
   (13-37-229 MCA), so itemized totals understate what a filer received.
 - The list endpoints need iSortCol_0 and sSortDir_0 or they answer an error
-  page. Column 0 is the checkbox, so rows come in the server's own order;
-  the collector counts transIds it has already written in the same search
-  and reports them, so unstable paging would show.
+  page. Column 0 is the checkbox, so rows come in the server's own order,
+  which is not quite stable across pages: 15 of the 112,044 rows of 2013's
+  committee contributions came back twice, each pair straddling a
+  1,000-row page boundary, so about as many rows were presumably missed.
+  A transId already written in the same search is skipped and counted,
+  and the count is printed and logged.
 
-Each year's search is logged as one line in <raw>/mt/_downloads.jsonl (see
-utils.collect.downloads) with its parameters, how many rows the server
-reported and how many were written, how many pages (and committees) it took,
-and the file's size and sha256.
+Each file written is logged as one line in <raw>/mt/_downloads.jsonl (see
+utils.collect.downloads) with the search's parameters, how many rows the
+server reported and how many were written, how many pages (and committees)
+it took, and the file's size and sha256.
 """
 
 from __future__ import annotations
@@ -105,6 +116,8 @@ RETRIES = 3
 RETRY_WAIT = 30
 _TITLE = re.compile(r"<title>([^<]*)</title>", re.IGNORECASE)
 _NO_RECORDS = "No records match the search criteria entered."
+_DATE = re.compile(r"^\d{2}/\d{2}/(\d{4})$")
+UNDATED = "undated"
 T = TypeVar("T")
 
 
@@ -345,14 +358,23 @@ def flatten_record(record: dict, overrides: dict | None = None) -> dict:
     return row
 
 
-def committee_overrides(committee: dict, year: int) -> dict:
+def committee_overrides(committee: dict) -> dict:
     """The committee columns for rows fetched through the committee list"""
     return {
         "committeeId": committee.get("committeeId"),
         "committeeName": committee.get("committeeName"),
         "committeeType": committee.get("committeeTypeDescr"),
-        "electionYear": year,
+        "electionYear": committee.get("electionYear"),
     }
+
+
+def transaction_year(row: dict) -> str:
+    """The folder a committee row belongs in: the year of its date
+
+    datePaidStr is MM/DD/YYYY; a row with no such date goes to UNDATED.
+    """
+    match = _DATE.match(str(row.get("datePaidStr") or ""))
+    return match.group(1) if match else UNDATED
 
 
 class CersSession:
@@ -457,20 +479,82 @@ class CersSession:
         return int(data.get("resultCount") or 0)
 
 
+class YearFiles:
+    """CSV files for one search, one per year folder, written then renamed
+
+    Each file is written to a hidden .part name and renamed when commit is
+    called, so a failed run leaves the earlier files as they were.
+
+    Args:
+        output_directory: The state's raw data directory.
+        name: File stem (the search name).
+    """
+
+    def __init__(self, output_directory: Path, name: str) -> None:
+        """Prepare to write <output_directory>/<year>/<name>.csv files"""
+        self.output_directory = Path(output_directory)
+        self.name = name
+        self._files: dict[str, object] = {}
+        self._writers: dict[str, csv.DictWriter] = {}
+        self.counts: dict[str, int] = {}
+
+    def _partial_path(self, year: str) -> Path:
+        return self.output_directory / year / f".{self.name}.csv.part"
+
+    def final_path(self, year: str) -> Path:
+        """Where a year's file ends up"""
+        return self.output_directory / year / f"{self.name}.csv"
+
+    def write(self, year: str, row: dict) -> None:
+        """Write one row to the year's file, opening it on first use"""
+        if year not in self._writers:
+            path = self._partial_path(year)
+            path.parent.mkdir(parents=True, exist_ok=True)
+            file = path.open("w", newline="", encoding="utf-8")
+            writer = csv.DictWriter(file, fieldnames=COLUMNS)
+            writer.writeheader()
+            self._files[year] = file
+            self._writers[year] = writer
+            self.counts[year] = 0
+        self._writers[year].writerow(row)
+        self.counts[year] += 1
+
+    def commit(self) -> dict[str, Path]:
+        """Close every file and move it into place
+
+        Returns:
+            Year to the file's final path.
+        """
+        paths = {}
+        for year, file in self._files.items():
+            file.close()
+            self._partial_path(year).replace(self.final_path(year))
+            paths[year] = self.final_path(year)
+        self._files.clear()
+        return paths
+
+    def discard(self) -> None:
+        """Close and delete every partial file"""
+        for year, file in self._files.items():
+            file.close()
+            self._partial_path(year).unlink(missing_ok=True)
+        self._files.clear()
+
+
 def _write_pages(
     session: CersSession,
     list_name: str,
-    writer: csv.DictWriter,
+    sink: Callable[[dict], None],
     page_size: int,
     seen: set,
     overrides: dict | None = None,
 ) -> dict:
-    """Page through one grid and write every row
+    """Page through one grid and pass every new row to sink
 
     Returns:
-        {"total": rows the server reported, "written": rows written,
-        "pages": pages fetched, "duplicate_ids": rows whose transId was
-        already in seen}.
+        {"total": rows the server reported, "written": rows passed on,
+        "pages": pages fetched, "duplicate_ids": rows skipped because their
+        transId was already in seen}.
 
     Raises:
         DownloadError: if a page could not be fetched after RETRIES tries, or
@@ -491,12 +575,15 @@ def _write_pages(
             trans_id = record.get("transId")
             if trans_id in seen:
                 duplicates += 1
+                continue
             seen.add(trans_id)
-            writer.writerow(flatten_record(record, overrides))
+            sink(flatten_record(record, overrides))
             written += 1
         start += len(records)
-    if total and written < total:
-        raise DownloadError(f"CERS sent {written} of {total} rows from {list_name}")
+    if total and written + duplicates < total:
+        raise DownloadError(
+            f"CERS sent {written + duplicates} of {total} rows from {list_name}"
+        )
     return {
         "total": total or 0,
         "written": written,
@@ -505,30 +592,23 @@ def _write_pages(
     }
 
 
-def fetch_search(
+def _add(result: dict, part: dict) -> None:
+    for key in ("total", "written", "pages", "duplicate_ids"):
+        result[key] += part[key]
+
+
+def fetch_candidate_search(
     search: Search,
     year: int,
     writer: csv.DictWriter,
     page_size: int = PAGE_SIZE,
     make_session: Callable[[], CersSession] = CersSession,
 ) -> dict:
-    """Run one year's search and write every record it returns
-
-    A candidate search is one year-wide search, paged. A committee search
-    lists the year's committees, then selects each and pages its rows.
-
-    Args:
-        search: Which search type.
-        year: Election year.
-        writer: Where the flattened records go.
-        page_size: Rows per page request.
-        make_session: Factory for the session (tests pass a fake).
+    """Run one year-wide candidate search and write every row it returns
 
     Returns:
         {"total": rows the server reported, "written": rows written,
-        "pages": pages fetched, "duplicate_ids": rows whose transId was
-        already written in this search, "committees": committees listed
-        (per-committee searches only)}.
+        "pages": pages fetched, "duplicate_ids": repeated rows skipped}.
 
     Raises:
         DownloadError: if the search was rejected, a page could not be
@@ -536,35 +616,60 @@ def fetch_search(
             its rows were sent.
     """
     session = make_session()
-    result = {"total": 0, "written": 0, "pages": 0, "duplicate_ids": 0}
     if not session.search(search, year):
-        return result
+        return {"total": 0, "written": 0, "pages": 0, "duplicate_ids": 0}
+    return _write_pages(session, search.list_name, writer.writerow, page_size, set())
+
+
+def fetch_committee_search(
+    search: Search,
+    years: list[int],
+    files: YearFiles,
+    page_size: int = PAGE_SIZE,
+    make_session: Callable[[], CersSession] = CersSession,
+) -> dict:
+    """Fetch every committee the years list, once each, into year files
+
+    For each year, the committee search is posted and the committee list
+    read; each committee not fetched yet is selected and its rows (its
+    whole history) are written to the folder of each row's own year.
+
+    Returns:
+        {"total", "written", "pages", "duplicate_ids"} summed over the
+        committees, and "committees": how many distinct ones were fetched.
+    """
+    session = make_session()
+    result = {"total": 0, "written": 0, "pages": 0, "duplicate_ids": 0}
+    fetched: set = set()
     seen: set = set()
-    if not search.per_committee:
-        return _write_pages(session, search.list_name, writer, page_size, seen)
-    committees = _with_retries(session.page, search.list_name, 0, COMMITTEE_LIST_SIZE)
-    listed = committees["aaData"]
-    reported = int(committees.get("iTotalRecords") or len(listed))
-    if len(listed) < reported:
-        raise DownloadError(
-            f"CERS listed {len(listed)} of {reported} committees for {year}; raise"
-            " COMMITTEE_LIST_SIZE"
-        )
-    result["committees"] = len(listed)
-    for committee in listed:
-        count = _with_retries(session.view_committee, committee["committeeId"])
-        if count == 0:
+    for year in years:
+        if not session.search(search, year):
             continue
-        part = _write_pages(
-            session,
-            COMMITTEE_ROWS,
-            writer,
-            page_size,
-            seen,
-            committee_overrides(committee, year),
-        )
-        for key in ("total", "written", "pages", "duplicate_ids"):
-            result[key] += part[key]
+        listing = _with_retries(session.page, search.list_name, 0, COMMITTEE_LIST_SIZE)
+        listed = listing["aaData"]
+        reported = int(listing.get("iTotalRecords") or len(listed))
+        if len(listed) < reported:
+            raise DownloadError(
+                f"CERS listed {len(listed)} of {reported} committees for {year};"
+                " raise COMMITTEE_LIST_SIZE"
+            )
+        for committee in listed:
+            committee_id = committee.get("committeeId")
+            if committee_id in fetched:
+                continue
+            fetched.add(committee_id)
+            if _with_retries(session.view_committee, committee_id) == 0:
+                continue
+            part = _write_pages(
+                session,
+                COMMITTEE_ROWS,
+                lambda row: files.write(transaction_year(row), row),
+                page_size,
+                seen,
+                committee_overrides(committee),
+            )
+            _add(result, part)
+    result["committees"] = len(fetched)
     return result
 
 
@@ -589,51 +694,28 @@ def _with_retries(fetch: Callable[..., T], *args: object) -> T:
     raise AssertionError("unreachable")
 
 
-def collect_year_search(
-    year: int,
-    search: Search,
-    output_directory: Path,
-    page_size: int = PAGE_SIZE,
-    make_session: Callable[[], CersSession] = CersSession,
-) -> Path | None:
-    """Write one year's file for one search type and log the query
-
-    The file is written to a temporary name and renamed when the search has
-    been fetched, so a failed run leaves the earlier file as it was. A year
-    with no rows writes no file but is still logged.
-
-    Returns:
-        The file written, or None if the year had no rows.
-    """
-    year_directory = output_directory / str(year)
-    year_directory.mkdir(parents=True, exist_ok=True)
-    final_path = year_directory / f"{search.name}.csv"
-    partial_path = year_directory / f".{search.name}.csv.part"
-    retrieved_at = utc_now()
-    try:
-        with partial_path.open("w", newline="", encoding="utf-8") as file:
-            writer = csv.DictWriter(file, fieldnames=COLUMNS)
-            writer.writeheader()
-            result = fetch_search(search, year, writer, page_size, make_session)
-    except BaseException:
-        partial_path.unlink(missing_ok=True)
-        raise
-    if result["written"] == 0:
-        partial_path.unlink(missing_ok=True)
-        written_path = None
-    else:
-        partial_path.replace(final_path)
-        written_path = final_path
-    print(
-        f"{year} {search.name}: {result['written']} of {result['total']} rows in"
-        f" {result['pages']} page(s)"
+def _describe(result: dict) -> str:
+    return (
+        f"{result['written']} of {result['total']} rows in {result['pages']} page(s)"
         + (f" from {result['committees']} committees" if "committees" in result else "")
         + (
-            f", {result['duplicate_ids']} repeated transId(s)"
+            f", {result['duplicate_ids']} repeated transId(s) skipped"
             if result["duplicate_ids"]
             else ""
         )
     )
+
+
+def _log(
+    output_directory: Path,
+    search: Search,
+    years: list[int],
+    result: dict,
+    retrieved_at: str,
+    path: Path | None,
+    records: int,
+) -> None:
+    """Append one download record for one file (or for a search with none)"""
     record = {
         "url": BASE_URL + "searchResults/searchFinancials",
         "retrieved_at": retrieved_at,
@@ -641,22 +723,95 @@ def collect_year_search(
         "query": {
             "search": search.name,
             "searchTypeCode": search.type_code,
-            "electionYear": year,
+            "electionYears": years,
             "list": search.list_name,
         },
-        "records": result["written"],
-        "records_reported": result["total"],
+        "records": records,
+        "search_records": result["written"],
+        "search_records_reported": result["total"],
         "pages": result["pages"],
         "duplicate_ids": result["duplicate_ids"],
     }
     if "committees" in result:
         record["committees"] = result["committees"]
-    if written_path is not None:
-        record.update(describe_file(written_path, relative_to=output_directory))
+    if path is not None:
+        record.update(describe_file(path, relative_to=output_directory))
     else:
         record.update({"path": None, "size": 0, "sha256": None})
     append_download_record(output_directory, record)
-    return written_path
+
+
+def collect_candidate_year(
+    year: int,
+    search: Search,
+    output_directory: Path,
+    page_size: int = PAGE_SIZE,
+    make_session: Callable[[], CersSession] = CersSession,
+) -> Path | None:
+    """Write one election year's candidate file and log it
+
+    Returns:
+        The file written, or None if the year had no rows (still logged).
+    """
+    files = YearFiles(output_directory, search.name)
+    retrieved_at = utc_now()
+    try:
+        session = make_session()
+        result = {"total": 0, "written": 0, "pages": 0, "duplicate_ids": 0}
+        if session.search(search, year):
+            result = _write_pages(
+                session,
+                search.list_name,
+                lambda row: files.write(str(year), row),
+                page_size,
+                set(),
+            )
+    except BaseException:
+        files.discard()
+        raise
+    paths = files.commit()
+    print(f"{year} {search.name}: {_describe(result)}")
+    path = paths.get(str(year))
+    _log(
+        output_directory, search, [year], result, retrieved_at, path, result["written"]
+    )
+    return path
+
+
+def collect_committee_years(
+    years: list[int],
+    search: Search,
+    output_directory: Path,
+    page_size: int = PAGE_SIZE,
+    make_session: Callable[[], CersSession] = CersSession,
+) -> list[Path]:
+    """Write the committee files for the committees the years list, and log
+
+    Returns:
+        The year files written, sorted.
+    """
+    files = YearFiles(output_directory, search.name)
+    retrieved_at = utc_now()
+    try:
+        result = fetch_committee_search(search, years, files, page_size, make_session)
+    except BaseException:
+        files.discard()
+        raise
+    paths = files.commit()
+    print(f"{years[0]}-{years[-1]} {search.name}: {_describe(result)}")
+    if not paths:
+        _log(output_directory, search, years, result, retrieved_at, None, 0)
+    for year, path in sorted(paths.items()):
+        _log(
+            output_directory,
+            search,
+            years,
+            result,
+            retrieved_at,
+            path,
+            files.counts[year],
+        )
+    return [paths[year] for year in sorted(paths)]
 
 
 @register_special_state_collector("mt")
@@ -674,8 +829,9 @@ def download_MT_data(
             DATA_DIR/raw/mt.
 
     Modifies:
-        Writes <year>/<search>.csv for each year and search type with rows,
-        and logs each search in _downloads.jsonl.
+        Writes <election year>/candidate_*.csv for each year searched and
+        <transaction year>/committee_*.csv for the committees those years
+        list, and logs each file in _downloads.jsonl.
 
     Raises:
         DownloadError: after every year and search has been tried, if any
@@ -689,17 +845,28 @@ def download_MT_data(
         start_year = EARLIEST_YEAR
     if end_year is None:
         end_year = datetime.datetime.now().year
+    years = list(range(start_year, end_year + 1))
     failures = []
-    for year in range(start_year, end_year + 1):
+    for year in years:
         for search in SEARCHES:
+            if search.per_committee:
+                continue
             try:
-                collect_year_search(year, search, output_directory)
+                collect_candidate_year(year, search, output_directory)
             except (DownloadError, requests.RequestException) as error:
                 print(f"Could not collect Montana {search.name} for {year}: {error}")
                 failures.append(f"{year} {search.name}: {error}")
+    for search in SEARCHES:
+        if not search.per_committee:
+            continue
+        try:
+            collect_committee_years(years, search, output_directory)
+        except (DownloadError, requests.RequestException) as error:
+            print(f"Could not collect Montana {search.name}: {error}")
+            failures.append(f"{years[0]}-{years[-1]} {search.name}: {error}")
     if failures:
         raise DownloadError(
-            f"Montana data for {len(failures)} year-search(es) could not be"
+            f"Montana data for {len(failures)} search(es) could not be"
             " collected:\n" + "\n".join(failures)
         )
 
