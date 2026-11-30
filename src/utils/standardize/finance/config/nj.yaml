@@ -123,7 +123,9 @@ contributions:
       PUBLIC SOLICITATION: Other # unitemized takings at an event
       REGULATED INDUSTRIES PAC: Committee
       TRADE ASSOCIATION PAC: Committee
-      UNION: Other # table.yaml has no value for a labor union itself
+      # table.yaml has no value for a labor union or a non-PAC association
+      # (issue #176), so a union giving in its own name is Other
+      UNION: Other
       LABOR ORG: Other
       UNION PAC: Committee
     donor--transactor_type: &counterparty_type
@@ -552,7 +554,9 @@ entities:
       standard_name: party
 
     # PRIMARY, GENERAL, RUNOFF, SPECIAL (INCLUDES RECALL), INAUGURAL, school
-    # board and fire commissioner elections; the schema has no attribute for it
+    # board and fire commissioner elections. The schema's Election has no
+    # type attribute (issue #175), so a candidate's primary and general
+    # entities for one year collapse onto one Election
     - raw_name: ELECTIONTYPE
       type: str
 
