@@ -654,3 +654,13 @@ def test_mt_committee_independent_expenditure_is_paid_by_the_committee():
             "transaction_type": "independent_expenditure",
         },
     )
+
+
+def test_mt_undated_committee_rows_are_read_when_no_year_range_is_asked(tmp_path):
+    generator = load_fixture_generator("make_mt_fixtures")
+    generator.write(
+        tmp_path / "undated" / "committee_expenditures.csv",
+        generator.COMMITTEE_EXPENDITURES,
+    )
+    table = standardize("mt", "committee_expenditures", state_data_directory=tmp_path)
+    assert len(table) == len(generator.COMMITTEE_EXPENDITURES)

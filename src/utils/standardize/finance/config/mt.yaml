@@ -568,7 +568,9 @@ candidate_contributions:
 
 committee_contributions:
   inherits: contributions
-  path_pattern: "^\\d{4}/committee_contributions\\.csv$"
+  # a committee row with no date goes to undated/; that path gives no year,
+  # so standardize warns and reads it only when no year range is asked
+  path_pattern: "^(\\d{4}|undated)/committee_contributions\\.csv$"
   # electionYear is the committee's registration cycle from the committee
   # list; continuing committees (independent, party, federal) carry 2000
   # there, which the site hides, so it is nulled
@@ -719,7 +721,7 @@ candidate_expenditures:
 
 committee_expenditures:
   inherits: expenditures
-  path_pattern: "^\\d{4}/committee_expenditures\\.csv$"
+  path_pattern: "^(\\d{4}|undated)/committee_expenditures\\.csv$"
   null_values:
     reported_election_year:
       - 2000
