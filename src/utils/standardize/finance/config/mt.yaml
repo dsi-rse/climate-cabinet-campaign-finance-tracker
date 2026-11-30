@@ -409,15 +409,87 @@ contributions:
 candidate_contributions:
   inherits: contributions
   path_pattern: "^\\d{4}/candidate_contributions\\.csv$"
+  # officeTitle is the office and, for districted offices, its number:
+  # "House District No. 08", "District Judge, District 02 Dept. 01",
+  # "Supreme Court Justice No. 3", "Governor". The pattern splits the title
+  # from the first number; the titles are the 274 options of the search
+  # page's Office list, collapsed to the 62 that differ outside the number,
+  # all mapped so none is reported as coerced
+  overloaded_columns:
+    officeTitle:
+      pattern: '^(?P<generated_office>[A-Za-z][^,]*?)(?:(?:, District | No\. )(?P<generated_district>\d+)(?: Dept\. \d+)?)?$'
   # the filer is a candidate, an individual: the config has no constant
   # columns, so the party (every row has one) is copied and each of its
-  # values mapped to the type
+  # values mapped to the type. The election year is the searched year
   duplicate_columns:
     recipient--party:
       - recipient--transactor_type
       - recipient--transactor_type_specific
+    reported_election_year:
+      - recipient--election_result--election--year
   enum_mapper:
     <<: *contribution_enums
+    recipient--election_result--election--office_sought: &offices
+      House District: State Representative
+      Senate District: State Senator
+      Governor: Governor
+      Lieutenant Governor: Lieutenant Governor
+      Attorney General: Attorney General
+      Secretary of State: Secretary of State
+      Supreme Court Chief Justice: Supreme Court Justice
+      Supreme Court Justice: Supreme Court Justice
+      District Judge: Judge
+      City Judge: Judge
+      Justice of the Peace: Judge
+      State Auditor: Misc. State
+      Superintendent of Public Instruction: Misc. State
+      Public Service Commission District: Misc. State
+      Clerk of the Supreme Court: Misc. State
+      Mayor: Mayor
+      Chief Executive: Mayor
+      City Council: City Council
+      Alderman: City Council
+      City Alderman: City Council
+      Councilman: City Council
+      City Treasurer: Misc. City
+      Chief of Police: Misc. City
+      County Attorney: District Attorney
+      "County Attorney/Public Administrator": District Attorney
+      Clerk of District Court: Other
+      College Trustee: Other
+      County Assessor: Other
+      "County Assessor/Clerk and Recorder": Other
+      "County Assessor/Sheriff": Other
+      "County Assessor/Treasurer": Other
+      "County Assessor/Treasurer/Supt. of Schools": Other
+      County Auditor: Other
+      County Chief of Law Enforcement: Other
+      "County Clerk & Recorder/Superintendent of Schools": Other
+      "County Clerk & Recorder/Superintendent/Assessor": Other
+      "County Clerk & Recorder/Surveyor": Other
+      "County Clerk & Recorder/Treasurer": Other
+      County Clerk and Recorder: Other
+      "County Clerk of District Court/Clerk & Recorder": Other
+      "County Clerk of District Court/Supt. of Schools": Other
+      County Commissioner: Other
+      County Coroner: Other
+      "County Coroner/Sheriff": Other
+      "County Coroner/Sheriff/Public Administrator": Other
+      County Sheriff: Other
+      County Superintendent of Schools: Other
+      County Surveyor: Other
+      County Treasurer: Other
+      "County Treasurer/Clerk of District Court": Other
+      "County Treasurer/Superintendent of Schools": Other
+      Exploratory: Other
+      Hospital District Trustee: Other
+      Public Administrator: Other
+      School Trustee: Other
+      "Supt. of Schools": Other
+      Treasurer: Other
+      "Treasurer/Clerk & Recorder": Other
+      Trustee: Other
+      Unknown: Other
     recipient--party: &parties
       Democratic: Democrat
       Republican: Republican
@@ -463,6 +535,14 @@ candidate_contributions:
     - raw_name: politicalParty
       type: str
       standard_name: recipient--party
+
+    - raw_name: generated_office
+      type: str
+      standard_name: recipient--election_result--election--office_sought
+
+    - raw_name: generated_district
+      type: str
+      standard_name: recipient--election_result--election--district
 
 
 committee_contributions:
@@ -566,15 +646,21 @@ expenditures:
 candidate_expenditures:
   inherits: expenditures
   path_pattern: "^\\d{4}/candidate_expenditures\\.csv$"
+  overloaded_columns:
+    officeTitle:
+      pattern: '^(?P<generated_office>[A-Za-z][^,]*?)(?:(?:, District | No\. )(?P<generated_district>\d+)(?: Dept\. \d+)?)?$'
   duplicate_columns:
     donor--party:
       - donor--transactor_type
       - donor--transactor_type_specific
+    reported_election_year:
+      - donor--election_result--election--year
   enum_mapper:
     <<: *expenditure_enums
     donor--party: *parties
     donor--transactor_type: *candidate_is_individual
     donor--transactor_type_specific: *candidate_is_candidate
+    donor--election_result--election--office_sought: *offices
   column_details:
     - raw_name: candidateId
       type: str
@@ -587,6 +673,14 @@ candidate_expenditures:
     - raw_name: politicalParty
       type: str
       standard_name: donor--party
+
+    - raw_name: generated_office
+      type: str
+      standard_name: donor--election_result--election--office_sought
+
+    - raw_name: generated_district
+      type: str
+      standard_name: donor--election_result--election--district
 
 
 committee_expenditures:

@@ -506,10 +506,42 @@ def test_mt_candidate_contribution_is_paid_to_the_candidate(
             "recipient--party": "Democrat",
             "recipient--transactor_type": "Individual",
             "recipient--transactor_type_specific": "Candidate",
+            "recipient--election_result--election--office_sought": "State Representative",
+            "recipient--election_result--election--district": "99",
+            "recipient--election_result--election--year": "2024",
             "date": "2024-03-07",
             "transaction_type": "contribution",
             "reported_by": "recipient",
             "reported_election_year": "2024",
+        },
+    )
+
+
+@pytest.mark.parametrize(
+    ("title", "office", "district"),
+    [
+        ("House District No. 08", "State Representative", "08"),
+        ("Senate District No. 5", "State Senator", "5"),
+        ("District Judge, District 02 Dept. 01", "Judge", "02"),
+        ("Supreme Court Justice No. 3", "Supreme Court Justice", "3"),
+        ("Public Service Commission District No. 4", "Misc. State", "4"),
+        ("Governor", "Governor", None),
+        ("County Clerk & Recorder/Superintendent of Schools", "Other", None),
+    ],
+)
+def test_mt_office_title_splits_into_office_and_district(
+    tmp_path, title, office, district
+):
+    generator = load_fixture_generator("make_mt_fixtures")
+    rows = [{**row, "officeTitle": title} for row in generator.CANDIDATE_CONTRIBUTIONS]
+    generator.write(tmp_path / "2024" / "candidate_contributions.csv", rows)
+    table = standardize("mt", "candidate_contributions", state_data_directory=tmp_path)
+    row = only_row(table, "amount", 250.0)
+    assert_row(
+        row,
+        {
+            "recipient--election_result--election--office_sought": office,
+            "recipient--election_result--election--district": district,
         },
     )
 
@@ -592,6 +624,8 @@ def test_mt_candidate_expenditure_is_paid_by_the_candidate(
             "donor--full_name": "Testperson, Jane M",
             "donor--transactor_type": "Individual",
             "donor--transactor_type_specific": "Candidate",
+            "donor--election_result--election--office_sought": "State Representative",
+            "donor--election_result--election--district": "99",
             "recipient_id": None,
             "recipient--full_name": payee,
             "recipient--transactor_type": payee_type,
