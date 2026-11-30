@@ -77,6 +77,8 @@ def assert_row(row: pd.Series, expected: dict) -> None:
         ("mn", "contributions", "recipient"),
         ("mn", "expenditures", "donor"),
         ("mn", "independent_expenditures", "donor"),
+        ("nj", "contributions", "recipient"),
+        ("nj", "expenditures", "donor"),
     ],
 )
 def test_reported_by_is_the_party_that_filed(state, form, expected):
@@ -471,5 +473,163 @@ def test_mn_independent_expenditure_names_spender_and_target():
             "recipient--full_name": "Example Mailhouse 0",
             "recipient--address--state": "IA",
             "date": "2026-09-20",
+        },
+    )
+
+
+# ---- New Jersey ----
+
+
+@pytest.fixture(scope="module")
+def nj_contributions():
+    return standardize("nj", "contributions")
+
+
+@pytest.fixture(scope="module")
+def nj_expenditures():
+    return standardize("nj", "expenditures")
+
+
+@pytest.fixture(scope="module")
+def nj_entities():
+    return standardize("nj", "entities")
+
+
+def test_nj_contribution_is_paid_to_the_filer_named_in_cand_name(nj_contributions):
+    row = only_row(nj_contributions, "amount", 250.0)
+    assert_row(
+        row,
+        {
+            "donor--full_name": "TESTPERSON, JANE Q",
+            "donor--address--full_address": "1 EXAMPLE ST, TRENTON, NJ 08608",
+            "donor--employer--organization--full_name": "EXAMPLE SCHOOL",
+            "donor--employer--role": "TEACHERS",
+            "donor--transactor_type": "Individual",
+            "donor--transactor_type_specific": "Individual",
+            "recipient--full_name": "SAMPLE, SAM S",
+            "recipient_id": None,
+            "date": "2024-03-07",
+            "transaction_type": "contribution",
+            "reported_election_year": "2024",
+        },
+    )
+
+
+def test_nj_pac_contribution_is_an_organization_in_kind(nj_contributions):
+    row = only_row(nj_contributions, "amount", 1200.0)
+    assert_row(
+        row,
+        {
+            "donor--full_name": "EXAMPLE INDUSTRY PAC",
+            "donor--transactor_type": "Organization",
+            "donor--transactor_type_specific": "Committee",
+            "recipient--full_name": "FRIENDS OF TESTPERSON",
+            "date": "2024-05-01",
+            "transaction_type": "in_kind_contribution",
+        },
+    )
+
+
+def test_nj_refund_keeps_the_states_negative_sign(nj_contributions):
+    # ELEC lists refunds in the contribution grid as negative amounts; they are
+    # kept signed, with the type saying what they are
+    row = only_row(nj_contributions, "amount", -115.0)
+    assert_row(
+        row,
+        {
+            "donor--full_name": "DONOR, CASEY",
+            "recipient--full_name": "SAMPLE, SAM S",
+            "date": "2024-06-15",
+            "transaction_type": "refund",
+        },
+    )
+
+
+def test_nj_contributor_id_is_not_a_row_or_recipient_id(nj_contributions):
+    assert "source_identifier" not in nj_contributions.columns
+    assert "donor_id" not in nj_contributions.columns
+
+
+@pytest.mark.parametrize(
+    ("amount", "payee", "payee_type", "date"),
+    [
+        (1455.43, "EXAMPLE PRINT SHOP", "Corporation", "2024-04-02"),
+        (500.0, "SAMPLEPERSON, ALEX", "Individual", "2024-04-20"),
+    ],
+)
+def test_nj_expenditure_is_paid_by_the_filer(
+    nj_expenditures, amount, payee, payee_type, date
+):
+    row = only_row(nj_expenditures, "amount", amount)
+    assert_row(
+        row,
+        {
+            "donor_id": "900001",
+            "donor--full_name": "SAMPLE, SAM S",
+            "recipient_id": None,
+            "recipient--full_name": payee,
+            "recipient--transactor_type_specific": payee_type,
+            "date": date,
+            "reported_election_year": "2024",
+        },
+    )
+
+
+def test_nj_party_payment_to_a_candidate_committee(nj_expenditures):
+    row = only_row(nj_expenditures, "amount", 2500.0)
+    assert_row(
+        row,
+        {
+            "donor_id": "900003",
+            "donor--full_name": "EXAMPLE COUNTY DEMOCRATIC COMMITTEE",
+            "recipient--full_name": "FRIENDS OF TESTPERSON",
+            "recipient--address--full_address": "PO BOX 200, NEWARK, NJ 07102",
+            "recipient--transactor_type": "Organization",
+            "recipient--transactor_type_specific": "Candidate Committee",
+            "description": "_",
+            "date": "2024-10-10",
+        },
+    )
+
+
+def test_nj_candidate_entity_is_a_person_with_an_office(nj_entities):
+    row = only_row(nj_entities, "id", "900001")
+    assert_row(
+        row,
+        {
+            "full_name": "SAMPLE, SAM S",
+            "transactor_type": "Individual",
+            "transactor_type_specific": "Candidate",
+            "party": "Democrat",
+            "election_result--election--office_sought": "State Representative",
+            "election_result--election--district": "25TH LEGISLATIVE DISTRICT",
+            "election_result--election--year": "2024",
+            "election_result--election--state": "nj",
+        },
+    )
+
+
+def test_nj_committee_entity_has_no_office(nj_entities):
+    row = only_row(nj_entities, "id", "900002")
+    assert_row(
+        row,
+        {
+            "full_name": "FRIENDS OF TESTPERSON",
+            "transactor_type": "Organization",
+            "transactor_type_specific": "Candidate Committee",
+            "party": "Republican",
+            "election_result--election--office_sought": None,
+        },
+    )
+
+
+def test_nj_pac_classification_is_not_a_party(nj_entities):
+    row = only_row(nj_entities, "id", "900003")
+    assert_row(
+        row,
+        {
+            "transactor_type_specific": "Political Party",
+            "party": None,
+            "election_result--election--office_sought": None,
         },
     )

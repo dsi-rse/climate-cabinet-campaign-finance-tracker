@@ -1,0 +1,586 @@
+# New Jersey: ELEC Reports and Data Search System (https://www.njelecefilesearch.com/)
+#
+# The files are written by src/utils/collect/finance/new_jersey.py from the
+# JSON grids behind the site's search pages, one file per grid per election
+# year: <year>/entities_<year>.csv, <year>/contributions_<year>.csv and
+# <year>/expenditures_<year>.csv. The columns are the JSON keys the site's own
+# pages request, in their order, plus ELECTION_YEAR (the year the rows were
+# requested for) and, for entities, ENTITY_LIST. The collector's docstring
+# says how the grids work and what the old bulk files were.
+#
+# What was and was not observed. www.elec.nj.gov and the search API could not
+# be reached from the machine this config was written on (the first is behind
+# an Incapsula challenge; outbound requests to the second were not permitted),
+# so no real file was read while writing it. The column keys come from the
+# search pages' own JavaScript (the DataTables column definitions, read from
+# the pages' HTML), the code lists from the pages' filter dropdowns (contributor
+# type, office, party, election type), and the value sets, the date format and
+# the row counts below from two projects that read the API with the same
+# requests (dllpoliticalintegrity/state-politics-tracker's New Jersey notes,
+# captured 2026-08-16, and devicenull/piscatawaynjmeetings) and from the
+# Accountability Project's notes on the old bulk files (879,485 rows,
+# 1978-2017). Treat every mapping here as needing the first real run's
+# coerced_values.csv read before it is trusted.
+#
+# Row counts others measured per election year, from the same grids (2026-08):
+# contributions 1,349,086 and expenditures 781,984 over 2000-2026; the largest
+# year is 2025 with 166,798 contributions and 120,758 expenditures. Several
+# early years have no expenditures at all (2000, 2002-2004) while holding tens
+# of thousands of contributions, so an empty expenditures file for those years
+# is the state's data, not a collection failure.
+#
+# Amendments. The grids carry no amendment, superseded or report-version
+# marker. ELEC's disclaimer on its download page says the information "is
+# subject to change as amendments are filed" and that the search shows the
+# most recent contributor information, so an amended row is understood to
+# replace the original rather than appear beside it. Nothing is filtered.
+#
+# Row ids. Neither transaction grid gives a row id. CONTRIB_S on contributions
+# is an id of the contributor (the cid in the site's ViewContributorDetails2
+# links), ENTITY_S on expenditures is the filer's id; neither is mapped to
+# source_identifier. ELEC issues a new ENTITY_S per entity per election, so one
+# committee has one id for each election it filed for; linkage has to join
+# them by name.
+#
+# Dates. The JSON gives dates as "2024-01-15T00:00:00"; the pages reformat them
+# with moment(). The site's own date filters take MM/DD/YYYY, so both forms are
+# accepted. ELECTION_YEAR is the election the report belongs to, not the year of
+# the transaction (a 2025 governor's contribution may be dated 2024 or 2026);
+# the state-politics-tracker notes measured 11.8% of expenditures paid in a
+# different calendar year from their election year. The year filter on the
+# folder therefore selects election years.
+#
+# Amounts. Amounts are signed as ELEC gives them: refunds and returned
+# contributions are negative in the contribution grid (the old bulk files show
+# -115 beside REFUND). They are kept signed with transaction_type saying what
+# they are; no transaction_direction is applied.
+
+base:
+  meta: True
+  state_code: nj
+  read_csv_params:
+    sep: ","
+    encoding: utf-8
+    on_bad_lines: warn
+    header: 0
+  state_code_columns:
+    - reported_state
+  # the folder is the election year the rows were requested for:
+  # 2024/contributions_2024.csv
+  year_filter_filepath_regex: "^(\\d{4})/"
+
+
+contributions:
+  inherits: base
+  table_name: Transaction
+  path_pattern: "^\\d{4}/contributions_\\d{4}\\.csv$"
+  # the grid lists money received by the filer named in CAND_NAME, from the
+  # filer's own reports (ELEC forms R-1, R-3 and the PAC and party forms)
+  reported_by: recipient
+  duplicate_columns:
+    donor--transactor_type_specific:
+      - donor--transactor_type
+  enum_mapper:
+    # The type of the party the filer reports (ContributorType on contributions,
+    # PAYEE_TYPE on expenditures). The values are the descriptions in the
+    # contribution search page's "Contributor Type" dropdown, plus descriptions the
+    # state-politics-tracker aliases record seeing in the same field. ELEC's staff
+    # assign the codes. PAYEE_TYPE's value set was not observed; the same list is
+    # applied and anything else will show in coerced_values.csv.
+    donor--transactor_type_specific: &counterparty_type_specific
+      INDIVIDUAL: Individual
+      BUSINESS/CORP: Corporation
+      BUSINESS/ CORP ASSOC/ PAC: Committee
+      CAMPAIGN FUND: Candidate Committee
+      CANDIDATE COMMITTEE: Candidate Committee
+      CANDIDATE CMTE: Candidate Committee
+      CANDIDATE CPC: Candidate Committee # a candidate's continuing political committee
+      CANDIDATE: Candidate
+      JOINT CANDIDATES CMTE: Candidate Committee
+      CLEAN ELECTIONS GRANT MONEY: Other # public financing (Fair and Clean Elections pilot)
+      CLEAN ELECTIONS RESCUE MONEY: Other
+      IDEOLOGICAL ASSOC/ PAC: Committee
+      IDEOLOGIC ORG: Committee
+      INTEREST: Other # bank interest, not a contributor
+      LEGISLATIVE LEADERSHIP CMTE: Caucus
+      MISC TRANSACTION (PUB FIN): Other
+      MISC/ OTHER: Other
+      OTHER: Other
+      AGGREGATE: Other # a summed line, not a single payer
+      NOT PROVIDED: Unknown
+      POLITICAL CLUB: Political Committee
+      POLITICAL CMTE: Political Committee
+      POLITICAL ACTION CMTE: Committee
+      CONTINUING POLITICAL CMTE: Committee
+      POLITICAL PARTY CMTE: Political Party
+      PRIOR ELECTION TRANSFER: Other # the filer's own money from an earlier election
+      PROFESSIONAL PAC: Committee
+      PROFESSIONAL/ TRADE ASSOC/ PAC: Committee
+      PROFESSIONAL/TRADE ASSOC: Committee
+      TRADE ASSOC: Committee
+      BUSINESS ASSOC: Committee
+      PUBLIC MATCHING FUNDS: Other # gubernatorial public financing
+      PUBLIC SOLICITATION: Other # unitemized takings at an event
+      REGULATED INDUSTRIES PAC: Committee
+      TRADE ASSOCIATION PAC: Committee
+      UNION: Other # table.yaml has no value for a labor union itself
+      LABOR ORG: Other
+      UNION PAC: Committee
+    donor--transactor_type: &counterparty_type
+      INDIVIDUAL: Individual
+      BUSINESS/CORP: Organization
+      BUSINESS/ CORP ASSOC/ PAC: Organization
+      CAMPAIGN FUND: Organization
+      CANDIDATE COMMITTEE: Organization
+      CANDIDATE CMTE: Organization
+      CANDIDATE CPC: Organization
+      CANDIDATE: Individual
+      JOINT CANDIDATES CMTE: Organization
+      CLEAN ELECTIONS GRANT MONEY: Organization
+      CLEAN ELECTIONS RESCUE MONEY: Organization
+      IDEOLOGICAL ASSOC/ PAC: Organization
+      IDEOLOGIC ORG: Organization
+      # the rest are transactions or unknowns, not a kind of payer: left null on
+      # purpose so clean can infer the type from the name
+      INTEREST:
+      LEGISLATIVE LEADERSHIP CMTE: Organization
+      MISC TRANSACTION (PUB FIN):
+      MISC/ OTHER:
+      OTHER:
+      AGGREGATE:
+      NOT PROVIDED:
+      POLITICAL CLUB: Organization
+      POLITICAL CMTE: Organization
+      POLITICAL ACTION CMTE: Organization
+      CONTINUING POLITICAL CMTE: Organization
+      POLITICAL PARTY CMTE: Organization
+      PRIOR ELECTION TRANSFER:
+      PROFESSIONAL PAC: Organization
+      PROFESSIONAL/ TRADE ASSOC/ PAC: Organization
+      PROFESSIONAL/TRADE ASSOC: Organization
+      TRADE ASSOC: Organization
+      BUSINESS ASSOC: Organization
+      PUBLIC MATCHING FUNDS: Organization
+      PUBLIC SOLICITATION:
+      REGULATED INDUSTRIES PAC: Organization
+      TRADE ASSOCIATION PAC: Organization
+      UNION: Organization
+      LABOR ORG: Organization
+      UNION PAC: Organization
+    # ContributionType is ELEC's receipt type. The values are those the
+    # state-politics-tracker aliases record for this field and the old bulk
+    # files' receipt_type (MONETARY, REFUND, LOAN PAY seen in the
+    # Accountability Project's notes); no live value set was observed.
+    transaction_type:
+      MONETARY: contribution
+      CURRENCY: contribution
+      CURRENCY (MO): contribution
+      CHECK: contribution
+      CASH: contribution
+      CASH N/SUBM: contribution
+      NON-DEPOSITED: contribution
+      PART/MONETARY: contribution
+      N/SUBMITTED: contribution
+      IN-KIND: in_kind_contribution
+      INKIND: in_kind_contribution
+      LOAN: loan
+      CURRENCY LOAN: loan
+      CAND LOAN: loan
+      BANK LOAN: loan
+      LOAN PAY: loan_payment
+      LOAN PAY-C: loan_payment
+      REFUND: refund
+      RETURNED CONTRIBUTION: refund
+      REBURS/REFD: refund
+      REFUND-FS: refund
+      REFUND-FN/S: refund
+      REFUND-CONT: refund
+      REFUND-PS: refund
+      REFUND-PN/S: refund
+      REFUND-PF: refund
+      RET REFUND: refund
+      ALLOC REF: refund
+      BAD CHECK-N: refund
+      BAD CHECK-S: refund
+      TRANSFER: other
+      OTHER: other
+      CAND FUNDS: other
+      PUB FUNDS: other
+      SEED $$: other
+      SEED$-CURRENCY: other
+      GRANT (SEED) $$: other
+      INTEREST: other
+      ADJUSTMENTS: other
+      ESCHEATS NJ: other
+      EXEMPT: other
+      SCHEDULE 1D: other
+  column_details:
+    # one line, surname first for a person ("AARON, CHARLES S JR"), as filed
+    - raw_name: CONTRIBUTOR
+      type: str
+      standard_name: donor--full_name
+
+    # one free-text line ("1 MAIN ST, TRENTON, NJ 08608"); clean parses it
+    - raw_name: Address
+      type: str
+      standard_name: donor--address--full_address
+
+    - raw_name: EMP_NAME
+      type: str
+      standard_name: donor--employer--organization--full_name
+
+    - raw_name: EmployerAddress
+      type: str
+      standard_name: donor--employer--organization--address--full_address
+
+    - raw_name: OccupationName
+      type: str
+      standard_name: donor--employer--role
+
+    # the filer that received the money: the candidate (surname first) or the
+    # committee. The grid gives no id for it; the "Entity_S" column of the
+    # contribution grid is CONTRIB_S, a contributor id
+    - raw_name: CAND_NAME
+      type: str
+      standard_name: recipient--full_name
+
+    - raw_name: ContributorType
+      type: str
+      standard_name: donor--transactor_type_specific
+
+    - raw_name: ContributionType
+      type: str
+      standard_name: transaction_type
+
+    - raw_name: CONT_DATE
+      type: str
+      standard_name: date
+      date_format:
+        - "%Y-%m-%dT%H:%M:%S"
+        - "%m/%d/%Y"
+
+    # signed: refunds are negative
+    - raw_name: CONT_AMT
+      type: Float64
+      standard_name: amount
+
+    # an id of the contributor, not of the row or the recipient; its
+    # uniqueness per contributor was not checked, so it is not mapped
+    - raw_name: CONTRIB_S
+      type: str
+
+    - raw_name: ELECTION_YEAR
+      type: Int16
+      standard_name: reported_election_year
+  column_order:
+    - CONTRIBUTOR
+    - Address
+    - EMP_NAME
+    - EmployerAddress
+    - OccupationName
+    - CAND_NAME
+    - ContributorType
+    - ContributionType
+    - CONT_DATE
+    - CONT_AMT
+    - CONTRIB_S
+    - ELECTION_YEAR
+
+
+expenditures:
+  inherits: base
+  table_name: Transaction
+  path_pattern: "^\\d{4}/expenditures_\\d{4}\\.csv$"
+  # the grid lists money paid by the filer named in CAND_NAME, from the
+  # filer's own reports
+  reported_by: donor
+  duplicate_columns:
+    recipient--transactor_type_specific:
+      - recipient--transactor_type
+  enum_mapper:
+    recipient--transactor_type_specific: *counterparty_type_specific
+    recipient--transactor_type: *counterparty_type
+  column_details:
+    - raw_name: PAYEE
+      type: str
+      standard_name: recipient--full_name
+
+    - raw_name: Address
+      type: str
+      standard_name: recipient--address--full_address
+
+    # the filer that paid; ENTITY_S below is its id
+    - raw_name: CAND_NAME
+      type: str
+      standard_name: donor--full_name
+
+    # free text; ELEC publishes no expenditure category, and "_" is a blank
+    # purpose
+    - raw_name: EXPENSE_DESC
+      type: str
+      standard_name: description
+
+    - raw_name: PAYEE_TYPE
+      type: str
+      standard_name: recipient--transactor_type_specific
+
+    # the filer's check number, often blank; not a row id
+    - raw_name: CHECK_NUM
+      type: str
+
+    - raw_name: CK_DATE
+      type: str
+      standard_name: date
+      date_format:
+        - "%Y-%m-%dT%H:%M:%S"
+        - "%m/%d/%Y"
+
+    - raw_name: CK_AMT
+      type: Float64
+      standard_name: amount
+
+    # the filer's id for this election; joins to the entities form's id
+    - raw_name: ENTITY_S
+      type: str
+      standard_name: donor_id
+
+    - raw_name: ELECTION_YEAR
+      type: Int16
+      standard_name: reported_election_year
+  column_order:
+    - PAYEE
+    - Address
+    - CAND_NAME
+    - EXPENSE_DESC
+    - PAYEE_TYPE
+    - CHECK_NUM
+    - CK_DATE
+    - CK_AMT
+    - ENTITY_S
+    - ELECTION_YEAR
+
+
+entities:
+  inherits: base
+  table_name: Transactor
+  path_pattern: "^\\d{4}/entities_\\d{4}\\.csv$"
+  duplicate_columns:
+    reported_state:
+      - election_result--election--state
+    transactor_type_specific:
+      - transactor_type
+      - election_result--election--office_sought
+  enum_mapper:
+    # OFFICE holds the office sought for a candidate and the committee type
+    # for everyone else. The first block is the entity search page's "Office"
+    # dropdown; the rest are the values the state-politics-tracker aliases
+    # record from the PAC and party listing, which the dropdown does not cover.
+    transactor_type_specific:
+      GOVERNOR: Candidate
+      LIEUTENANT GOVERNOR: Candidate
+      STATE SENATE: Candidate
+      STATE ASSEMBLY: Candidate
+      COUNTY COMMISSIONER: Candidate
+      COUNTY SHERIFF: Candidate
+      COUNTY CLERK: Candidate
+      COUNTY SURROGATE: Candidate
+      COUNTY REGISTRAR OF DEEDS: Candidate
+      COUNTY EXECUTIVE: Candidate
+      MUNICIPAL OFFICE: Candidate
+      MAYOR: Candidate
+      FIRE COMMISSION: Candidate
+      SCHOOL BOARD: Candidate
+      CHARTER STUDY COMMISSION: Candidate
+      JOINT CANDIDATES CMTE: Candidate Committee
+      CMTE BALLOT QUESTION: Ballot Committee
+      ELECTION RELATED POL CMTE: Political Committee
+      INDEPENDENT EXPENDITURE CMTE (Z): Independent Expenditure Committee
+      INDEPENDENT EXPENDITURE CMTE (W): Independent Expenditure Committee
+      INAUGURAL: Other # a governor's inaugural committee
+      OTHER: Other
+      TEMPORARY D4 FILER: Other
+      LEGISLATIVE LEADERSHIP CMTE: Caucus
+      COUNTY DEM PARTY: Political Party
+      COUNTY REP PARTY: Political Party
+      MUNICIPAL DEM PARTY: Political Party
+      MUNICIPAL REP PARTY: Political Party
+      STATE DEM PARTY: Political Party
+      STATE REP PARTY: Political Party
+      STATE POLITICAL PARTY CMTE: Political Party
+      COUNTY INDEPENDENT PARTY: Political Party
+      REPUBLICAN ORG: Political Party
+      DEMOCRATIC ORG: Political Party
+      CONTINUING POLITICAL CMTE: Committee
+      IDEOLOGICAL PAC: Committee
+      UNION PAC: Committee
+      PROFESSIONAL PAC: Committee
+      TRADE ASSOCIATION: Committee
+      BUSINESS: Committee
+      REGULATED INDUSTRIES: Committee
+      POLITICAL CLUB: Committee
+      OTHER ONGOING CMTE: Committee
+
+    # a candidate entity is the person (ENTITYNAME is the candidate's name);
+    # every other entity is a committee
+    transactor_type:
+      GOVERNOR: Individual
+      LIEUTENANT GOVERNOR: Individual
+      STATE SENATE: Individual
+      STATE ASSEMBLY: Individual
+      COUNTY COMMISSIONER: Individual
+      COUNTY SHERIFF: Individual
+      COUNTY CLERK: Individual
+      COUNTY SURROGATE: Individual
+      COUNTY REGISTRAR OF DEEDS: Individual
+      COUNTY EXECUTIVE: Individual
+      MUNICIPAL OFFICE: Individual
+      MAYOR: Individual
+      FIRE COMMISSION: Individual
+      SCHOOL BOARD: Individual
+      CHARTER STUDY COMMISSION: Individual
+      JOINT CANDIDATES CMTE: Organization
+      CMTE BALLOT QUESTION: Organization
+      ELECTION RELATED POL CMTE: Organization
+      INDEPENDENT EXPENDITURE CMTE (Z): Organization
+      INDEPENDENT EXPENDITURE CMTE (W): Organization
+      INAUGURAL: Organization
+      OTHER: Organization
+      TEMPORARY D4 FILER: Organization
+      LEGISLATIVE LEADERSHIP CMTE: Organization
+      COUNTY DEM PARTY: Organization
+      COUNTY REP PARTY: Organization
+      MUNICIPAL DEM PARTY: Organization
+      MUNICIPAL REP PARTY: Organization
+      STATE DEM PARTY: Organization
+      STATE REP PARTY: Organization
+      STATE POLITICAL PARTY CMTE: Organization
+      COUNTY INDEPENDENT PARTY: Organization
+      REPUBLICAN ORG: Organization
+      DEMOCRATIC ORG: Organization
+      CONTINUING POLITICAL CMTE: Organization
+      IDEOLOGICAL PAC: Organization
+      UNION PAC: Organization
+      PROFESSIONAL PAC: Organization
+      TRADE ASSOCIATION: Organization
+      BUSINESS: Organization
+      REGULATED INDUSTRIES: Organization
+      POLITICAL CLUB: Organization
+      OTHER ONGOING CMTE: Organization
+
+    # offices only; committee types map to null on purpose, and normalize
+    # drops an Election with no office_sought. County offices have no value
+    # in table.yaml's list, so they are Other
+    election_result--election--office_sought:
+      GOVERNOR: Governor
+      LIEUTENANT GOVERNOR: Lieutenant Governor
+      STATE SENATE: State Senator
+      STATE ASSEMBLY: State Representative
+      COUNTY COMMISSIONER: Other
+      COUNTY SHERIFF: Other
+      COUNTY CLERK: Other
+      COUNTY SURROGATE: Other
+      COUNTY REGISTRAR OF DEEDS: Other
+      COUNTY EXECUTIVE: Other
+      MUNICIPAL OFFICE: Misc. City
+      MAYOR: Mayor
+      FIRE COMMISSION: Other
+      SCHOOL BOARD: Other
+      CHARTER STUDY COMMISSION: Other
+      JOINT CANDIDATES CMTE:
+      CMTE BALLOT QUESTION:
+      ELECTION RELATED POL CMTE:
+      INDEPENDENT EXPENDITURE CMTE (Z):
+      INDEPENDENT EXPENDITURE CMTE (W):
+      INAUGURAL:
+      OTHER:
+      TEMPORARY D4 FILER:
+      LEGISLATIVE LEADERSHIP CMTE:
+      COUNTY DEM PARTY:
+      COUNTY REP PARTY:
+      MUNICIPAL DEM PARTY:
+      MUNICIPAL REP PARTY:
+      STATE DEM PARTY:
+      STATE REP PARTY:
+      STATE POLITICAL PARTY CMTE:
+      COUNTY INDEPENDENT PARTY:
+      REPUBLICAN ORG:
+      DEMOCRATIC ORG:
+      CONTINUING POLITICAL CMTE:
+      IDEOLOGICAL PAC:
+      UNION PAC:
+      PROFESSIONAL PAC:
+      TRADE ASSOCIATION:
+      BUSINESS:
+      REGULATED INDUSTRIES:
+      POLITICAL CLUB:
+      OTHER ONGOING CMTE:
+
+    # PARTY holds a party for a candidate and a PAC classification for a PAC
+    # (the entity search page's "Party" dropdown lists both). The
+    # classifications map to null on purpose
+    party:
+      DEMOCRAT: Democrat
+      REPUBLICAN: Republican
+      INDEPENDENT: Independent
+      NONPARTISAN: Other
+      OTHER (ANY COMBINATION OF DEM/REP/IND): Other
+      LABOR ORG:
+      BUSINESS ASSOC:
+      IDEOLOGIC ORG:
+      TRADE ASSOC:
+      COMM-NOT QUALIFIED:
+  column_details:
+    # a candidate's name surname first ("AARON, CHARLES S JR") or a
+    # committee's name
+    - raw_name: ENTITYNAME
+      type: str
+      standard_name: full_name
+
+    # the jurisdiction, not an address: "25TH LEGISLATIVE DISTRICT",
+    # "STATEWIDE", a municipality or county, "OUTSIDE NEW JERSEY". Kept
+    # verbatim as the election's district; a number is not extracted
+    - raw_name: LOCATION
+      type: str
+      standard_name: election_result--election--district
+
+    - raw_name: OFFICE
+      type: str
+      standard_name: transactor_type_specific
+
+    - raw_name: PARTY
+      type: str
+      standard_name: party
+
+    # PRIMARY, GENERAL, RUNOFF, SPECIAL (INCLUDES RECALL), INAUGURAL, school
+    # board and fire commissioner elections; the schema has no attribute for it
+    - raw_name: ELECTIONTYPE
+      type: str
+
+    - raw_name: ELECTIONYEAR
+      type: Int16
+      standard_name: election_result--election--year
+
+    # ELEC's id for this entity in this election; a committee gets a new one
+    # for each election it files for
+    - raw_name: ENTITY_S
+      type: str
+      standard_name: id
+
+    # the year the collector requested; the same as ELECTIONYEAR
+    - raw_name: ELECTION_YEAR
+      type: Int16
+
+    # candidate (the site's candidate listing, NONPACOnly=true) or pac (the
+    # PAC and party listing)
+    - raw_name: ENTITY_LIST
+      type: str
+  column_order:
+    - ENTITYNAME
+    - LOCATION
+    - OFFICE
+    - PARTY
+    - ELECTIONTYPE
+    - ELECTIONYEAR
+    - ENTITY_S
+    - ELECTION_YEAR
+    - ENTITY_LIST
