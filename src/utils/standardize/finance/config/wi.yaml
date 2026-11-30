@@ -1,0 +1,817 @@
+# Wisconsin: CSV exports of the Ethics Commission's campaign finance site,
+# https://campaignfinance.wi.gov (see utils/collect/finance/wisconsin.py for
+# the endpoints). Figures below are from the files looked at while writing
+# this (2026-11-30): all contributions dated 2024-10-01 to 2024-10-31 (the
+# first 100,000 of 157,254), all 80,685 disbursements and all 12,344 conduit
+# contributions dated 2024, all 2,454 transactions dated 2024-03-01, and the
+# 10,359-row committees export.
+#
+# Every transaction export has the same 61 columns, whichever type it holds.
+# The payer is always in the "Contributor" columns and the party paid in the
+# "Payee" columns: in 100,000 of 100,000 contribution rows the Payee is the
+# Registrant (the filer); in 80,657 of 80,685 disbursement rows the
+# Contributor is the Registrant (the other 28 are refunds and transfers the
+# registrant received, still listed as the Payee). So the columns are mapped
+# the same way in every form, with no transaction_direction; the forms differ
+# in who filed them (reported_by) and in what the registrant-side columns
+# describe. The collector saves each type in its own files for that reason.
+#
+# Ids. The export has two id spaces that overlap: entity ids (Contributor,
+# Payee, Related Entity, Final Recipient: integers up to 8 digits, no leading
+# zero) and the public Registrant ID (7 or 8 digits, usually with a leading
+# zero: 0106740; but 452 of 10,359 registrants, the independent expenditure
+# committees and unregistered express advocacy groups, have ids like 1100155
+# with no leading zero, and 9 of those equal an entity id seen in a 0.7%
+# sample of entities). Entity ids are the state's own identity for a person
+# or organization across filings: 26,178 of the 58,036 contributor entity ids
+# in the October 2024 sample appear under more than one registrant, and a
+# committee has the same entity id whether it files or is paid (571 of 576
+# committees seen on both sides). Transactions therefore use entity ids only,
+# and the committees form, whose file has only the Registrant ID, maps no id
+# (normalize gives its rows content-based ids) rather than put the two spaces
+# in one column. The config can't prefix or namespace an id column; see the
+# issue linked in the committees form.
+#
+# Amendments: the export holds the current version of each transaction (an
+# amended report updates rows in place; a row lists the report(s) it is on,
+# 839 of 100,000 contribution rows are on two: a continuing report and a
+# 72-hour report). ID is unique per row in every file looked at, so it is the
+# source_identifier. 4 of 100,000 contribution rows and 103 of 80,685
+# disbursement rows list no report; they are kept.
+#
+# Dates are MM/DD/YYYY and Date is the transaction date (a report's filing
+# date is not in the file). Amounts are plain numbers with no sign, comma or
+# dollar sign; none were negative; 29 of 100,000 contributions and 51 of
+# 80,685 disbursements are 0.00 and are kept.
+
+base:
+  meta: True
+  state_code: wi
+  read_csv_params:
+    sep: ","
+    encoding: utf-8-sig
+    header: 0
+  state_code_columns:
+    - reported_state
+
+
+transactions:
+  meta: True
+  inherits: base
+  table_name: Transaction
+  # the year is the folder: 2024/receipts_2024-10-01_2024-10-16.csv
+  year_filter_filepath_regex: "^(\\d{4})/"
+
+  # entity ids 1 and 2 are the site's placeholders for an anonymous payer or
+  # payee ("Anonymous", 1,392 and 121 rows of the October sample); keeping
+  # them would make every anonymous donation one donor
+  null_values:
+    donor_id:
+      - "1"
+      - "2"
+    recipient_id:
+      - "1"
+      - "2"
+
+  # Only independent expenditures name an affected party: Related Entity is
+  # the candidate committee the spending supports or opposes on 3,390 of the
+  # 3,475 "Independent Expenditure" and all 708 "Incurred Independent
+  # Expenditure" disbursements dated 2024 (none of the 587 "... Paid" or 11
+  # "Issue Ad" rows name one; 4 "Filing Fees" rows do, unexplained). For a
+  # conduit contribution the candidate received, it is the conduit it came
+  # through (938 of 938 such contribution rows), so it is only mapped for the
+  # independent expenditure categories.
+  overloaded_columns:
+    "Related Entity ID":
+      filter:
+        "Transaction Category":
+          - Independent Expenditure
+          - Incurred Independent Expenditure
+          - Incurred Independent Expenditure Paid
+          - Issue Ad
+      pattern: "^(?P<affected_party_entity_id>\\d+)$"
+    "Related Entity":
+      filter:
+        "Transaction Category":
+          - Independent Expenditure
+          - Incurred Independent Expenditure
+          - Incurred Independent Expenditure Paid
+          - Issue Ad
+      pattern: "^(?P<affected_party_name>.+)$"
+    # "2024 Fall General": the election the registrant (a candidate committee)
+    # or the independent expenditure relates to
+    "Related Ballot Event Name":
+      pattern: "^(?P<ballot_event_year>\\d{4})\\b"
+
+  column_details:
+    - raw_name: ID
+      type: str
+      standard_name: source_identifier
+
+    - raw_name: Date
+      type: str
+      standard_name: date
+      date_format: "%m/%d/%Y"
+
+    - raw_name: Amount
+      type: Float64
+      standard_name: amount
+
+    - raw_name: Comment
+      type: str
+      standard_name: description
+
+    - raw_name: "Contributor Entity ID (-> Related Payer Entity ID if applicable)"
+      type: str
+      standard_name: donor_id
+
+    - raw_name: "Contributor Name (-> Related Payer Name if applicable)"
+      type: str
+      standard_name: donor--full_name
+
+    - raw_name: Contributor Entity Type
+      type: str
+      standard_name: donor--transactor_type
+
+    - raw_name: Contributor Address 1
+      type: str
+      standard_name: donor--address--line_1
+
+    - raw_name: Contributor Address 2
+      type: str
+      standard_name: donor--address--line_2
+
+    - raw_name: Contributor City
+      type: str
+      standard_name: donor--address--city
+
+    - raw_name: Contributor State
+      type: str
+      standard_name: donor--address--state
+
+    - raw_name: Contributor Zip
+      type: str
+      standard_name: donor--address--zipcode
+
+    - raw_name: Contributor Country
+      type: str
+      standard_name: donor--address--country
+
+    - raw_name: Contributor Occupation
+      type: str
+      standard_name: donor--employer--role
+
+    - raw_name: Payee Entity ID
+      type: str
+      standard_name: recipient_id
+
+    - raw_name: Payee Name
+      type: str
+      standard_name: recipient--full_name
+
+    - raw_name: Payee Entity Type
+      type: str
+      standard_name: recipient--transactor_type
+
+    - raw_name: Payee Address 1
+      type: str
+      standard_name: recipient--address--line_1
+
+    - raw_name: Payee Address 2
+      type: str
+      standard_name: recipient--address--line_2
+
+    - raw_name: Payee City
+      type: str
+      standard_name: recipient--address--city
+
+    - raw_name: Payee State
+      type: str
+      standard_name: recipient--address--state
+
+    - raw_name: Payee Zip
+      type: str
+      standard_name: recipient--address--zipcode
+
+    - raw_name: Payee Country
+      type: str
+      standard_name: recipient--address--country
+
+    - raw_name: Transaction Type ID
+      type: str
+
+    # 1 Contribution, 2 Disbursement, 3 Conduit Contribution: the file's type
+    - raw_name: Transaction Type
+      type: str
+
+    - raw_name: Transaction Category ID
+      type: str
+
+    # the schedule the row was reported on; mapped to transaction_type by
+    # each form, since "Monetary" is a contribution in a receipts file and a
+    # payment in a disbursements file
+    - raw_name: Transaction Category
+      type: str
+      standard_name: transaction_type
+
+    - raw_name: Transaction Purpose ID
+      type: str
+
+    # free-text-like purpose of a disbursement ("Office Rent"); blank for
+    # 2,215 of 2,454 rows of one day. The description already holds Comment.
+    - raw_name: Transaction Purpose
+      type: str
+
+    - raw_name: Related Entity ID
+      type: str
+
+    - raw_name: Related Entity
+      type: str
+
+    - raw_name: Related Entity Type
+      type: str
+
+    - raw_name: Related Entity Address 1
+      type: str
+
+    - raw_name: Related Entity Address 2
+      type: str
+
+    - raw_name: Related Entity City
+      type: str
+
+    - raw_name: Related Entity State
+      type: str
+
+    - raw_name: Related Entity Zip
+      type: str
+
+    - raw_name: Related Entity Country
+      type: str
+
+    # Final Recipient: the vendor a reimbursed individual paid (5,143
+    # disbursement rows, "Quin Brunette" paid "Office Max") or the candidate
+    # committee a conduit passed money to (every conduit contribution row).
+    # The schema has no place for a third party to a payment, so it is not kept.
+    - raw_name: Final Recipient ID
+      type: str
+
+    - raw_name: Final Recipient
+      type: str
+
+    - raw_name: Final Recipient Type
+      type: str
+
+    - raw_name: Final Recipient Address 1
+      type: str
+
+    - raw_name: Final Recipient Address 2
+      type: str
+
+    - raw_name: Final Recipient City
+      type: str
+
+    - raw_name: Final Recipient State
+      type: str
+
+    - raw_name: Final Recipient Zip
+      type: str
+
+    - raw_name: Final Recipient Country
+      type: str
+
+    # date an independent expenditure's communication ran (1 of 80,685
+    # disbursement rows); Transaction has only the transaction date
+    - raw_name: Communication Date
+      type: str
+
+    - raw_name: Support Stance
+      type: str
+      standard_name: influence_type
+
+    - raw_name: Related Ballot Event ID
+      type: str
+
+    - raw_name: Related Ballot Event Name
+      type: str
+
+    - raw_name: Related Ballot Event Date
+      type: str
+
+    # Related Office / District / Branch: the registrant's own race when it
+    # is a candidate committee (set for 20,328 of 20,378 State Candidate rows
+    # and no PAC or party row of the October sample), or the target's race
+    # for an independent expenditure. The file has no candidate name, so the
+    # office isn't attached to a nameless candidate here; the committees form
+    # carries the candidate's name and office.
+    - raw_name: Related Office
+      type: str
+
+    - raw_name: Related District
+      type: str
+
+    - raw_name: Related Branch
+      type: str
+
+    # public registrant id, a different id space from the entity ids (see
+    # the top of the file); the registrant's entity id is in the Payee or
+    # Contributor Entity ID column
+    - raw_name: Registrant ID
+      type: str
+
+    # the same as Payee Name (contributions) or Contributor Name
+    # (disbursements, conduit contributions)
+    - raw_name: Registrant Name
+      type: str
+
+    - raw_name: Registrant Address
+      type: str
+
+    # the filer's kind of committee: PAC, State Candidate, Political Party,
+    # Legislative Campaign Committee, Independent Expenditure Committee,
+    # Conduit, Recall, Referendum, Unregistered Express Advocacy; blank for
+    # rows a corporation's or union's segregated fund filed (2,099 of 80,685
+    # disbursements). Mapped by each form to the filer's side.
+    - raw_name: Registrant Type
+      type: str
+
+    - raw_name: Registrant Party
+      type: str
+
+    # the report(s) the row is on: "2024 July Continuing (ID: 131511)"
+    - raw_name: Reports
+      type: str
+
+    # made by overloaded_columns
+    - raw_name: affected_party_entity_id
+      type: str
+      standard_name: affected_party_id
+
+    - raw_name: affected_party_name
+      type: str
+      standard_name: affected_party--full_name
+
+    - raw_name: ballot_event_year
+      type: str
+      standard_name: reported_election_year
+
+  column_order:
+    - ID
+    - Date
+    - Amount
+    - Comment
+    - "Contributor Entity ID (-> Related Payer Entity ID if applicable)"
+    - "Contributor Name (-> Related Payer Name if applicable)"
+    - Contributor Entity Type
+    - Contributor Address 1
+    - Contributor Address 2
+    - Contributor City
+    - Contributor State
+    - Contributor Zip
+    - Contributor Country
+    - Contributor Occupation
+    - Payee Entity ID
+    - Payee Name
+    - Payee Entity Type
+    - Payee Address 1
+    - Payee Address 2
+    - Payee City
+    - Payee State
+    - Payee Zip
+    - Payee Country
+    - Transaction Type ID
+    - Transaction Type
+    - Transaction Category ID
+    - Transaction Category
+    - Transaction Purpose ID
+    - Transaction Purpose
+    - Related Entity ID
+    - Related Entity
+    - Related Entity Type
+    - Related Entity Address 1
+    - Related Entity Address 2
+    - Related Entity City
+    - Related Entity State
+    - Related Entity Zip
+    - Related Entity Country
+    - Final Recipient ID
+    - Final Recipient
+    - Final Recipient Type
+    - Final Recipient Address 1
+    - Final Recipient Address 2
+    - Final Recipient City
+    - Final Recipient State
+    - Final Recipient Zip
+    - Final Recipient Country
+    - Communication Date
+    - Support Stance
+    - Related Ballot Event ID
+    - Related Ballot Event Name
+    - Related Ballot Event Date
+    - Related Office
+    - Related District
+    - Related Branch
+    - Registrant ID
+    - Registrant Name
+    - Registrant Address
+    - Registrant Type
+    - Registrant Party
+    - Reports
+
+
+# The value mappings the forms share are YAML anchors, defined where first
+# used (in receipts) and referenced in the other forms: each form's
+# enum_mapper replaces its parent's whole, and a top-level key is read as a
+# form.
+
+receipts:
+  inherits: transactions
+  path_pattern: "^\\d{4}/receipts_.*\\.csv$"
+  # Transaction Type "Contribution": filed by the committee that received
+  # the money, which is the Payee
+  reported_by: recipient
+  duplicate_columns:
+    donor--transactor_type:
+      - donor--transactor_type_specific
+  enum_mapper:
+    # categories of the 100,000 October 2024 contributions: Monetary 96,391,
+    # Payroll Deduction 1,642, Conduit Contribution 938 (money that came
+    # through a conduit), In-Kind 916, Other Income 79, Personal Loan 15,
+    # Expense Refund 14, Returned Contribution 4, Loan Forgiven 1; Local
+    # Office 7 of 2,212 on 2024-03-01
+    transaction_type:
+      Monetary: contribution
+      Payroll Deduction: contribution
+      Conduit Contribution: contribution
+      In-Kind: in_kind_contribution
+      # a forgiven loan is a contribution under Wisconsin law
+      Loan Forgiven: contribution
+      Other Income: other
+      Personal Loan: loan
+      Expense Refund: refund
+      Returned Contribution: refund
+      Local Office: other
+    # Entity types seen: Individual, Registrant (a registered committee),
+    # Business, Segregated Fund (a corporation's or union's political fund),
+    # Depository/Bank (interest, bank fees, loans), Unregistered (a committee
+    # that hasn't registered), Anonymous and Unitemized (placeholders, typed
+    # null). Counts: Contributor 96,378 Individual / 1,760 Registrant / 1,422
+    # Anonymous / 403 Business / 28 Depository/Bank / 9 Unregistered in
+    # 100,000 contributions; Payee 52,412 Business / 15,648 Registrant /
+    # 10,777 Individual / 1,681 Depository/Bank / 121 Anonymous / 37
+    # Unregistered / 5 Unitemized / 4 Segregated Fund in 80,685 disbursements.
+    donor--transactor_type: &entity_type
+      Individual: Individual
+      Registrant: Organization
+      Business: Organization
+      Segregated Fund: Organization
+      Depository/Bank: Organization
+      Unregistered: Organization
+      Anonymous:
+      Unitemized:
+    donor--transactor_type_specific: &entity_type_specific
+      Individual: Individual
+      Registrant: Committee
+      Business: Company
+      Segregated Fund: Political Fund
+      Depository/Bank: Company
+      Unregistered: Committee
+      Anonymous:
+      Unitemized:
+    recipient--transactor_type: *entity_type
+    # the filer's kind of committee (Registrant Type)
+    recipient--transactor_type_specific: &registrant_type
+      PAC: Political Committee
+      State Candidate: Candidate Committee
+      Political Party: Political Party
+      Legislative Campaign Committee: Caucus
+      Independent Expenditure Committee: Independent Expenditure Committee
+      Conduit: Committee
+      Recall: Committee
+      Referendum: Ballot Committee
+      # groups that make express advocacy without registering a committee
+      Unregistered Express Advocacy: Other
+    # Registrant Party in the transaction files: Democratic 22,459,
+    # Republican 6,426, Non-Partisan 504 (judicial and other non-partisan
+    # candidates), Libertarian 36, Independent 34, Green 11, Constitution 3 of
+    # the 29,473 contribution rows with a party. The committees file has the
+    # rest, down to free text ("Possell District 27"), mapped to Other or to
+    # nothing.
+    recipient--party: &party
+      Democratic: Democrat
+      Republican: Republican
+      Independent: Independent
+      Libertarian: Libertarian
+      Green: Green
+      Constitution: Constitution
+      Reform: Reform
+      Non-Partisan:
+      "'-":
+      Other Partisan: Other
+      U.S. Taxpayers: Other
+      Labor & Farm: Other
+      New Progressive: Other
+      American Solidarity Party: Other
+      Citizens Party: Other
+      Militia Party: Other
+      Common Sense Party: Other
+      " zero donation Independent Party.": Other
+      Possell District 27:
+    affected_party--transactor_type: *entity_type
+    # Support Stance is set on 51 of 80,685 disbursements (all referendum
+    # spending), always AGAINST; FOR is the site's other option for the field
+    influence_type: &stance
+      AGAINST: negative
+      FOR: positive
+  column_details:
+    - raw_name: Registrant Type
+      type: str
+      standard_name: recipient--transactor_type_specific
+
+    - raw_name: Registrant Party
+      type: str
+      standard_name: recipient--party
+
+    - raw_name: Related Entity Type
+      type: str
+      standard_name: affected_party--transactor_type
+
+
+disbursements:
+  inherits: transactions
+  path_pattern: "^\\d{4}/disbursements_.*\\.csv$"
+  # Transaction Type "Disbursement": filed by the committee that paid, which
+  # is the Contributor
+  reported_by: donor
+  duplicate_columns:
+    recipient--transactor_type:
+      - recipient--transactor_type_specific
+  enum_mapper:
+    # categories of the 80,685 disbursements dated 2024: Monetary 62,823,
+    # In-Kind 5,193 (an in-kind contribution the filer received is also
+    # written as a disbursement of its value to whoever provided it), Independent
+    # Expenditure 3,475, Contribution to Committee (Monetary) 3,212,
+    # (Non-Monetary) 2,164, Recall 860, Incurred Independent Expenditure 708,
+    # Return Receipt 679, Incurred Independent Expenditure Paid 587, Local
+    # Office 209, Personal Loan Payment 208, Unitemized 143, Contribution to
+    # Committee (In-Kind) 113, Incurred Obligation 106, Referendum 81,
+    # Incurred Obligation Paid 77, Recall In-kind 12, Non-Monetary 12, Issue
+    # Ad 11, Filing Fees 4, Loan Interest 3, Returned Contribution 3,
+    # Donation to Charitable Organization 2
+    transaction_type:
+      Monetary: expense
+      Unitemized: expense
+      Recall: expense
+      Referendum: expense
+      Issue Ad: expense
+      Filing Fees: expense
+      Donation to Charitable Organization: expense
+      Incurred Obligation Paid: expense
+      In-Kind: in_kind_contribution
+      Non-Monetary: in_kind_contribution
+      Recall In-kind: in_kind_contribution
+      Contribution to Committee (Monetary): contribution
+      Contribution to Committee (Non-Monetary): in_kind_contribution
+      Contribution to Committee (In-Kind): in_kind_contribution
+      Independent Expenditure: independent_expenditure
+      Incurred Independent Expenditure: independent_expenditure
+      Incurred Independent Expenditure Paid: independent_expenditure
+      Return Receipt: refund
+      Returned Contribution: refund
+      Personal Loan Payment: loan_payment
+      Loan Interest: loan_payment
+      # a debt incurred but not yet paid
+      Incurred Obligation: other
+      Local Office: other
+    donor--transactor_type: *entity_type
+    donor--transactor_type_specific: *registrant_type
+    donor--party: *party
+    recipient--transactor_type: *entity_type
+    recipient--transactor_type_specific: *entity_type_specific
+    affected_party--transactor_type: *entity_type
+    influence_type: *stance
+  column_details:
+    - raw_name: Registrant Type
+      type: str
+      standard_name: donor--transactor_type_specific
+
+    - raw_name: Registrant Party
+      type: str
+      standard_name: donor--party
+
+    - raw_name: Related Entity Type
+      type: str
+      standard_name: affected_party--transactor_type
+
+
+conduit_contributions:
+  inherits: disbursements
+  path_pattern: "^\\d{4}/conduit_contributions_.*\\.csv$"
+  # Transaction Type "Conduit Contribution": a conduit's report of money it
+  # passed on; the Contributor is the conduit, the Payee the individual whose
+  # money it was (12,344 of 12,344 rows: Registrant Type Conduit, Payee an
+  # Individual) and the Final Recipient the candidate committee. Filed by the
+  # payer. The candidate committee reports the same money as a Contribution.
+  reported_by: donor
+  duplicate_columns:
+    recipient--transactor_type:
+      - recipient--transactor_type_specific
+  enum_mapper:
+    # Conduit Contribution 12,283 and Redirected 61 (money the conduit sent
+    # elsewhere) of the 12,344 rows dated 2024
+    transaction_type:
+      Conduit Contribution: contribution
+      Redirected: other
+    donor--transactor_type: *entity_type
+    donor--transactor_type_specific: *registrant_type
+    donor--party: *party
+    recipient--transactor_type: *entity_type
+    recipient--transactor_type_specific: *entity_type_specific
+    affected_party--transactor_type: *entity_type
+    influence_type: *stance
+
+
+committees:
+  inherits: base
+  table_name: Transactor
+  path_pattern: "^committees\\.csv$"
+  # Every registrant the site lists (10,359 rows, 10,358 distinct Registrant
+  # IDs: 0900000 is both "Unregistered Conduit" and "Unidentified Conduit").
+  # Registrant ID is not mapped to id: it would share the Transactor id
+  # column with the entity ids the transaction forms use, and 452 registrant
+  # ids have no leading zero and collide with entity ids (see the top of the
+  # file). Normalize gives these rows content-based ids and linkage matches
+  # them to the transactions' committees by name. A config feature to prefix
+  # or namespace an id column would let both be kept; see
+  # https://github.com/dsi-rse/climate-cabinet-campaign-finance-tracker/issues/179
+  overloaded_columns:
+    # "2026 Fall General (Date: 11/03/2026, Type: Election) - State Assembly /
+    # State Assembly, District No. 03": the race the registrant is in. One
+    # event per row except 3 rows that list two on separate lines; those
+    # don't match and get no office.
+    "Ballot events":
+      pattern: "^(?P<ballot_event_year>\\d{4}) [^\\n]*?\\(Date: [\\d/]+, Type: [^)]+\\) - (?P<ballot_office>[^/\\n]+?)(?: / (?:[^\\n]*?District No\\. (?P<ballot_district>\\d+)[^\\n]*|[^\\n]*))?$"
+  null_values:
+    # N/A for every registrant that isn't a candidate committee (3,251 rows)
+    candidate--member--full_name:
+      - N/A
+  duplicate_columns:
+    transactor_type_specific:
+      - transactor_type
+  enum_mapper:
+    # the 23 values in the committees export, with their counts
+    transactor_type_specific:
+      "State Candidate  -> Personal Campaign Committee": Candidate Committee # 5,827
+      "State Candidate ": Candidate Committee # 1,290
+      "State Candidate  -> Support Committee": Candidate Committee # 3
+      "PAC  -> Resident": Political Committee # 1,249
+      "PAC  -> Non-Resident": Political Committee # 465
+      "PAC  -> Independent": Political Committee # 58
+      "PAC  -> Labor": Political Committee # 36
+      "PAC  -> Individual": Political Committee # 12
+      "PAC ": Political Committee # 2
+      "Political Party  -> State": Political Party # 298
+      "Political Party  -> County": Political Party # 146
+      "Political Party  -> Other": Political Party # 49
+      "Political Party  -> National": Political Party # 4
+      "Conduit ": Committee # 293
+      "Independent Expenditure Committee ": Independent Expenditure Committee # 190
+      "Independent Expenditure Committee  -> Resident": Independent Expenditure Committee # 22
+      "Independent Expenditure Committee  -> Non-Resident": Independent Expenditure Committee # 11
+      "Unregistered Express Advocacy ": Other # 179
+      "Unregistered Express Advocacy  -> Non-Resident": Other # 38
+      "Unregistered Express Advocacy  -> Resident": Other # 11
+      "Referendum ": Ballot Committee # 126
+      "Recall ": Committee # 44
+      "Legislative Campaign Committee ": Caucus # 6
+    # every registrant is a committee, fund, party or group
+    transactor_type:
+      "State Candidate  -> Personal Campaign Committee": Organization
+      "State Candidate ": Organization
+      "State Candidate  -> Support Committee": Organization
+      "PAC  -> Resident": Organization
+      "PAC  -> Non-Resident": Organization
+      "PAC  -> Independent": Organization
+      "PAC  -> Labor": Organization
+      "PAC  -> Individual": Organization
+      "PAC ": Organization
+      "Political Party  -> State": Organization
+      "Political Party  -> County": Organization
+      "Political Party  -> Other": Organization
+      "Political Party  -> National": Organization
+      "Conduit ": Organization
+      "Independent Expenditure Committee ": Organization
+      "Independent Expenditure Committee  -> Resident": Organization
+      "Independent Expenditure Committee  -> Non-Resident": Organization
+      "Unregistered Express Advocacy ": Organization
+      "Unregistered Express Advocacy  -> Non-Resident": Organization
+      "Unregistered Express Advocacy  -> Resident": Organization
+      "Referendum ": Organization
+      "Recall ": Organization
+      "Legislative Campaign Committee ": Organization
+    party: *party
+    # offices in the Ballot events column, with counts: State Assembly 3,974,
+    # Circuit Court 1,329, State Senate 824, District Attorney 303, Governor
+    # 220, Lieutenant Governor 94, Court of Appeals 84, Superintendent of
+    # Public Instruction 56, State Treasurer 55, Secretary of State 54,
+    # Supreme Court 49, Municipal Judge 43, Attorney General 35, Statewide
+    # Referendum 34 (a referendum committee, no office)
+    candidate--member--election_result--election--office_sought:
+      State Assembly: State Representative
+      State Senate: State Senator
+      Governor: Governor
+      Lieutenant Governor: Lieutenant Governor
+      Attorney General: Attorney General
+      Secretary of State: Secretary of State
+      State Treasurer: State Treasurer
+      Supreme Court: Supreme Court Justice
+      Circuit Court: Judge
+      Court of Appeals: Judge
+      Municipal Judge: Judge
+      District Attorney: District Attorney
+      Superintendent of Public Instruction: Misc. State
+      Statewide Referendum:
+  column_details:
+    - raw_name: Registrant ID
+      type: str
+
+    - raw_name: Registrant Name
+      type: str
+      standard_name: full_name
+
+    # one field with line breaks: "623 E. Main Street, Unit 19\nSparta, WI
+    # 54656, United States"
+    - raw_name: Registrant Address
+      type: str
+      standard_name: address--full_address
+
+    - raw_name: Registrant Email
+      type: str
+      standard_name: email
+
+    - raw_name: Registrant Phone
+      type: str
+      standard_name: phone_number
+
+    # MM/DD/YYYY; Transactor has no attribute for it
+    - raw_name: Registrant Registration date
+      type: str
+
+    - raw_name: Registrant Type
+      type: str
+      standard_name: transactor_type_specific
+
+    # the candidate of a candidate committee, "N/A" otherwise
+    - raw_name: Candidate Name
+      type: str
+      standard_name: candidate--member--full_name
+
+    - raw_name: Registrant Party
+      type: str
+      standard_name: party
+
+    # Terminated 8,561, Approved 1,638, Requested Termination 92,
+    # Administrative Suspension 68
+    - raw_name: Registrant Status
+      type: str
+
+    - raw_name: Reports submitted
+      type: str
+
+    - raw_name: Exempt
+      type: str
+
+    - raw_name: Has a segregated fund
+      type: str
+
+    - raw_name: Ballot events
+      type: str
+
+    # made by overloaded_columns
+    - raw_name: ballot_event_year
+      type: str
+      standard_name: candidate--member--election_result--election--year
+
+    - raw_name: ballot_office
+      type: str
+      standard_name: candidate--member--election_result--election--office_sought
+
+    - raw_name: ballot_district
+      type: str
+      standard_name: candidate--member--election_result--election--district
+
+  column_order:
+    - Registrant ID
+    - Registrant Name
+    - Registrant Address
+    - Registrant Email
+    - Registrant Phone
+    - Registrant Registration date
+    - Registrant Type
+    - Candidate Name
+    - Registrant Party
+    - Registrant Status
+    - Reports submitted
+    - Exempt
+    - Has a segregated fund
+    - Ballot events
