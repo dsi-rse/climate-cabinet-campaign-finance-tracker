@@ -77,6 +77,9 @@ def assert_row(row: pd.Series, expected: dict) -> None:
         ("mn", "contributions", "recipient"),
         ("mn", "expenditures", "donor"),
         ("mn", "independent_expenditures", "donor"),
+        ("mt", "committee_contributions", "recipient"),
+        ("mt", "candidate_expenditures", "donor"),
+        ("mt", "committee_expenditures", "donor"),
     ],
 )
 def test_reported_by_is_the_party_that_filed(state, form, expected):
@@ -473,3 +476,191 @@ def test_mn_independent_expenditure_names_spender_and_target():
             "date": "2026-09-20",
         },
     )
+
+
+# ---- Montana ----
+
+
+@pytest.fixture(scope="module")
+def mt_candidate_contributions():
+    return standardize("mt", "candidate_contributions")
+
+
+def test_mt_candidate_contribution_is_paid_to_the_candidate(
+    mt_candidate_contributions,
+):
+    row = only_row(mt_candidate_contributions, "amount", 250.0)
+    assert_row(
+        row,
+        {
+            "source_identifier": "1000001",
+            "donor_id": None,
+            "donor--first_name": "Alex",
+            "donor--last_name": "Donor",
+            "donor--transactor_type": "Individual",
+            "donor--address--city": "Helena",
+            "donor--employer--role": "Teacher",
+            "donor--employer--organization--full_name": "Example School District",
+            "recipient_id": "90001",
+            "recipient--full_name": "Testperson, Jane M",
+            "recipient--party": "Democrat",
+            "recipient--transactor_type": "Individual",
+            "recipient--transactor_type_specific": "Candidate",
+            "recipient--election_result--election--office_sought": "State Representative",
+            "recipient--election_result--election--district": "99",
+            "recipient--election_result--election--year": "2024",
+            "date": "2024-03-07",
+            "transaction_type": "contribution",
+            "reported_by": "recipient",
+            "reported_election_year": "2024",
+        },
+    )
+
+
+@pytest.mark.parametrize(
+    ("title", "office", "district"),
+    [
+        ("House District No. 08", "State Representative", "08"),
+        ("Senate District No. 5", "State Senator", "5"),
+        ("District Judge, District 02 Dept. 01", "Judge", "02"),
+        ("Supreme Court Justice No. 3", "Supreme Court Justice", "3"),
+        ("Public Service Commission District No. 4", "Misc. State", "4"),
+        ("Governor", "Governor", None),
+        ("County Clerk & Recorder/Superintendent of Schools", "Other", None),
+    ],
+)
+def test_mt_office_title_splits_into_office_and_district(
+    tmp_path, title, office, district
+):
+    generator = load_fixture_generator("make_mt_fixtures")
+    rows = [{**row, "officeTitle": title} for row in generator.CANDIDATE_CONTRIBUTIONS]
+    generator.write(tmp_path / "2024" / "candidate_contributions.csv", rows)
+    table = standardize("mt", "candidate_contributions", state_data_directory=tmp_path)
+    row = only_row(table, "amount", 250.0)
+    assert_row(
+        row,
+        {
+            "recipient--election_result--election--office_sought": office,
+            "recipient--election_result--election--district": district,
+        },
+    )
+
+
+def test_mt_pac_contributor_is_an_organization(mt_candidate_contributions):
+    row = only_row(mt_candidate_contributions, "amount", 400.0)
+    assert_row(
+        row,
+        {
+            "donor--full_name": "Sample Industry PAC",
+            "donor--transactor_type": "Organization",
+            "donor--last_name": None,
+            "description": "Printing",
+            "recipient_id": "90001",
+        },
+    )
+
+
+def test_mt_refund_is_paid_by_the_candidate(mt_candidate_contributions):
+    """refundInd = Y reverses the row: the candidate pays the contributor back"""
+    row = only_row(mt_candidate_contributions, "amount", 50.0)
+    assert_row(
+        row,
+        {
+            "donor_id": "90001",
+            "donor--full_name": "Testperson, Jane M",
+            "donor--party": "Democrat",
+            "recipient_id": None,
+            "recipient--last_name": "Donor",
+            "recipient--first_name": "Alex",
+            "transaction_type": "refund",
+            "reported_by": "donor",
+            "date": "2024-05-02",
+        },
+    )
+    assert "transaction_direction" not in mt_candidate_contributions.columns
+
+
+def test_mt_committee_contribution_is_paid_to_the_committee():
+    row = only_row(standardize("mt", "committee_contributions"), "amount", 1001.0)
+    assert_row(
+        row,
+        {
+            "source_identifier": "1000012",
+            "donor--last_name": "Donor1",
+            "donor--first_name": "Alex",
+            "donor--transactor_type": "Individual",
+            "recipient_id": "80001",
+            "recipient--full_name": "Example Action PAC",
+            "recipient--transactor_type": "Organization",
+            "recipient--transactor_type_specific": "Political Committee",
+            "date": "2024-06-11",
+            "transaction_type": "contribution",
+        },
+    )
+
+
+@pytest.mark.parametrize(
+    ("amount", "payee", "payee_type", "description", "date"),
+    [
+        (
+            3090.0,
+            "Example Print Shop",
+            "Organization",
+            "Campaign Radio Ads",
+            "2024-10-23",
+        ),
+        (20.5, "Example Print Shop", "Organization", None, "2024-10-25"),
+        (500.0, "Worker, Sam", "Individual", "Canvassing", "2024-10-26"),
+    ],
+)
+def test_mt_candidate_expenditure_is_paid_by_the_candidate(
+    amount, payee, payee_type, description, date
+):
+    row = only_row(standardize("mt", "candidate_expenditures"), "amount", amount)
+    assert_row(
+        row,
+        {
+            "donor_id": "90001",
+            "donor--full_name": "Testperson, Jane M",
+            "donor--transactor_type": "Individual",
+            "donor--transactor_type_specific": "Candidate",
+            "donor--election_result--election--office_sought": "State Representative",
+            "donor--election_result--election--district": "99",
+            "recipient_id": None,
+            "recipient--full_name": payee,
+            "recipient--transactor_type": payee_type,
+            "recipient--address--city": "Helena",
+            "description": description,
+            "date": date,
+            "transaction_type": "expenditure",
+        },
+    )
+
+
+def test_mt_committee_independent_expenditure_is_paid_by_the_committee():
+    row = only_row(standardize("mt", "committee_expenditures"), "amount", 12000.0)
+    assert_row(
+        row,
+        {
+            "source_identifier": "2000011",
+            "donor_id": "80001",
+            "donor--full_name": "Example Action PAC",
+            "donor--transactor_type": "Organization",
+            "donor--transactor_type_specific": "Political Committee",
+            "recipient--full_name": "Example Print Shop",
+            "recipient--address--line_1": "200 Last Chance Gulch",
+            "description": "Mailers",
+            "date": "2024-10-01",
+            "transaction_type": "independent_expenditure",
+        },
+    )
+
+
+def test_mt_undated_committee_rows_are_read_when_no_year_range_is_asked(tmp_path):
+    generator = load_fixture_generator("make_mt_fixtures")
+    generator.write(
+        tmp_path / "undated" / "committee_expenditures.csv",
+        generator.COMMITTEE_EXPENDITURES,
+    )
+    table = standardize("mt", "committee_expenditures", state_data_directory=tmp_path)
+    assert len(table) == len(generator.COMMITTEE_EXPENDITURES)
