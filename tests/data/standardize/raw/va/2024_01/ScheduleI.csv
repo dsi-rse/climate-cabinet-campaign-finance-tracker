@@ -1,0 +1,4 @@
+"ReportId","ScheduleId","ScheduleIId","CommitteeContactId","FirstName","MiddleName","LastOrCompanyName","Prefix","Suffix","AddressLine1","AddressLine2","City","StateCode","ZipCode","IsIndividual","TransactionDate","Amount","AuthorizingName","TypeOfDisposition","ReportUID"
+"900003","","7500001","5012","","","Example Food Bank","","","2 Charity Way","","Norfolk","VA","23510","False","01/12/2024","809.50","Sam Sample","surplus funds donated","{00000000-0000-0000-0000-000000000013}"
+"900003","","7500002","5003","Casey","","Giver","","Jr.","12 Harbor St","Apt 2","Norfolk","VA","23510","True","01/13/2024","7.41","Sam Sample","surplus funds to a contributor","{00000000-0000-0000-0000-000000000013}"
+"900001","","7500003","5013","","","Friends of Jane Testperson (2027)","","","1 Example St","","Richmond","VA","23219","False","12/27/2023","150.00","Jane Testperson","Balance payout to new committee","{00000000-0000-0000-0000-000000000011}"
