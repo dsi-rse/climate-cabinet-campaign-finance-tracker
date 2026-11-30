@@ -77,6 +77,9 @@ def assert_row(row: pd.Series, expected: dict) -> None:
         ("mn", "contributions", "recipient"),
         ("mn", "expenditures", "donor"),
         ("mn", "independent_expenditures", "donor"),
+        ("wi", "receipts", "recipient"),
+        ("wi", "disbursements", "donor"),
+        ("wi", "conduit_contributions", "donor"),
     ],
 )
 def test_reported_by_is_the_party_that_filed(state, form, expected):
@@ -473,3 +476,209 @@ def test_mn_independent_expenditure_names_spender_and_target():
             "date": "2026-09-20",
         },
     )
+
+
+# ---- Wisconsin ----
+
+
+@pytest.fixture(scope="module")
+def wi_receipts():
+    return standardize("wi", "receipts")
+
+
+@pytest.fixture(scope="module")
+def wi_disbursements():
+    return standardize("wi", "disbursements")
+
+
+@pytest.fixture(scope="module")
+def wi_committees():
+    return standardize("wi", "committees")
+
+
+def test_wi_contribution_is_paid_by_the_contributor_to_the_filer(wi_receipts):
+    row = only_row(wi_receipts, "amount", 50.0)
+    assert_row(
+        row,
+        {
+            "source_identifier": "12000001",
+            "donor_id": "700001",
+            "donor--full_name": "Jane Q Testperson",
+            "donor--transactor_type": "Individual",
+            "donor--transactor_type_specific": "Individual",
+            "donor--address--city": "Madison",
+            "donor--employer--role": "Teacher",
+            # the filer is the Payee; its entity id, not its Registrant ID
+            "recipient_id": "900001",
+            "recipient--full_name": "Friends of Sam Sample",
+            "recipient--transactor_type": "Organization",
+            "recipient--transactor_type_specific": "Candidate Committee",
+            "recipient--party": "Democrat",
+            "date": "2024-10-03",
+            "transaction_type": "contribution",
+            "reported_election_year": "2024",
+            # the Related Entity of a conduit contribution is the conduit it
+            # came through, not an affected party
+            "affected_party_id": None,
+            "affected_party--full_name": None,
+        },
+    )
+
+
+def test_wi_in_kind_contribution_from_a_committee(wi_receipts):
+    row = only_row(wi_receipts, "amount", 300.0)
+    assert_row(
+        row,
+        {
+            "donor_id": "900002",
+            "donor--full_name": "Example Industry PAC",
+            "donor--transactor_type": "Organization",
+            "donor--transactor_type_specific": "Committee",
+            "recipient_id": "900001",
+            "date": "2024-10-10",
+            "transaction_type": "in_kind_contribution",
+            "description": "Yard signs",
+        },
+    )
+
+
+def test_wi_anonymous_contributor_has_no_id_or_type(wi_receipts):
+    # entity id 1 is the site's placeholder for an anonymous contributor
+    row = only_row(wi_receipts, "amount", 20.5)
+    assert_row(
+        row,
+        {
+            "donor_id": None,
+            "donor--full_name": "Anonymous",
+            "donor--transactor_type": None,
+            "donor--transactor_type_specific": None,
+            "recipient_id": "900002",
+            "recipient--transactor_type_specific": "Political Committee",
+            "recipient--party": None,
+            "reported_election_year": None,
+        },
+    )
+
+
+def test_wi_disbursement_is_paid_by_the_filer(wi_disbursements):
+    row = only_row(wi_disbursements, "amount", 1250.75)
+    assert_row(
+        row,
+        {
+            "source_identifier": "12000004",
+            "donor_id": "900001",
+            "donor--full_name": "Friends of Sam Sample",
+            "donor--transactor_type": "Organization",
+            "donor--transactor_type_specific": "Candidate Committee",
+            "donor--party": "Democrat",
+            "recipient_id": "800001",
+            "recipient--full_name": "Example Print Shop",
+            "recipient--transactor_type": "Organization",
+            "recipient--transactor_type_specific": "Company",
+            "recipient--address--city": "Green Bay",
+            "date": "2024-10-04",
+            "transaction_type": "expense",
+            "description": "Mailers",
+            "reported_election_year": "2024",
+        },
+    )
+
+
+def test_wi_independent_expenditure_names_the_affected_candidate(wi_disbursements):
+    row = only_row(wi_disbursements, "amount", 5000.0)
+    assert_row(
+        row,
+        {
+            "donor_id": "1190003",
+            "donor--full_name": "Badger Action Fund",
+            "donor--transactor_type_specific": "Independent Expenditure Committee",
+            "recipient--full_name": "Example Media LLC",
+            "recipient--address--state": "IL",
+            "affected_party_id": "900001",
+            "affected_party--full_name": "Friends of Sam Sample",
+            "affected_party--transactor_type": "Organization",
+            "influence_type": "negative",
+            "transaction_type": "independent_expenditure",
+            "date": "2024-10-20",
+        },
+    )
+
+
+def test_wi_returned_contribution_is_a_refund_to_the_donor(wi_disbursements):
+    row = only_row(wi_disbursements, "amount", 100.0)
+    assert_row(
+        row,
+        {
+            "donor_id": "900001",
+            "recipient_id": "700002",
+            "recipient--full_name": "Alex Donor",
+            "recipient--transactor_type": "Individual",
+            "transaction_type": "refund",
+            "affected_party_id": None,
+        },
+    )
+
+
+def test_wi_conduit_contribution_is_the_conduits_report():
+    table = standardize("wi", "conduit_contributions")
+    row = only_row(table, "amount", 250.0)
+    assert_row(
+        row,
+        {
+            "source_identifier": "12000007",
+            "donor_id": "900004",
+            "donor--full_name": "Example Conduit Direct Givers",
+            "donor--transactor_type": "Organization",
+            "donor--transactor_type_specific": "Committee",
+            "recipient_id": "700010",
+            "recipient--full_name": "Chris Member0",
+            "recipient--transactor_type": "Individual",
+            "date": "2024-10-10",
+            "transaction_type": "contribution",
+            "description": "2024 General",
+        },
+    )
+    assert only_row(table, "amount", 40.0)["transaction_type"] == "other"
+
+
+def test_wi_direction_columns_are_fixed(wi_receipts, wi_disbursements):
+    assert "transaction_direction" not in wi_receipts.columns
+    assert "transaction_direction" not in wi_disbursements.columns
+
+
+def test_wi_candidate_committee_registration_has_its_candidate_and_race(
+    wi_committees,
+):
+    row = only_row(wi_committees, "full_name", "Friends of Sam Sample")
+    assert_row(
+        row,
+        {
+            "transactor_type": "Organization",
+            "transactor_type_specific": "Candidate Committee",
+            "party": "Democrat",
+            "email": "sam@example.com",
+            "phone_number": "6085550100",
+            "address--full_address": "100 Main St\nMadison, WI 53703, United States",
+            "candidate--member--full_name": "Sam Sample",
+            "candidate--member--election_result--election--office_sought": "State Representative",
+            "candidate--member--election_result--election--district": "65",
+            "candidate--member--election_result--election--year": "2026",
+        },
+    )
+    # Registrant ID is not mapped to id: it would collide with the entity ids
+    assert "id" not in wi_committees.columns
+
+
+def test_wi_pac_registration_has_no_candidate(wi_committees):
+    row = only_row(wi_committees, "full_name", "Example Industry PAC")
+    assert_row(
+        row,
+        {
+            "transactor_type_specific": "Political Committee",
+            "party": None,  # written '-
+            "candidate--member--full_name": None,  # written N/A
+            "candidate--member--election_result--election--office_sought": None,
+        },
+    )
+    conduit = only_row(wi_committees, "full_name", "Example Conduit Direct Givers")
+    assert conduit["transactor_type_specific"] == "Committee"

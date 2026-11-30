@@ -1,0 +1,7 @@
+Registrant ID,Registrant Name,Registrant Address,Registrant Email,Registrant Phone,Registrant Registration date,Registrant Type,Candidate Name,Registrant Party,Registrant Status,Reports submitted,Exempt,Has a segregated fund,Ballot events
+0190001,Friends of Sam Sample,"100 Main St
+Madison, WI 53703, United States",sam@example.com,6085550100,02/29/2024,State Candidate  -> Personal Campaign Committee,Sam Sample,Democratic,Approved,4,No,No,"2026 Fall General (Date: 11/03/2026, Type: Election) - State Assembly / State Assembly, District No. 65"
+0590002,Example Industry PAC,"200 Market St
+Milwaukee, Wisconsin 53202, United States",treasurer@example.com,414-555-0100,06/04/1999,PAC  -> Resident,N/A,'-,Approved,40,No,Yes,
+0990004,Example Conduit Direct Givers,"400 Water St
+Milwaukee, WI 53202",conduit@example.com,4145550101,01/15/2010,Conduit ,N/A,,Terminated,12,No,No,
