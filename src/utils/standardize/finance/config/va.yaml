@@ -1,0 +1,2230 @@
+# Virginia Department of Elections bulk campaign finance export
+# https://apps.elections.virginia.gov/SBE_CSV/CF/ (see collect/finance/virginia.py)
+#
+# Two eras, two families of layouts:
+#
+# - COMET era, folders 2012_03 .. (one per month of submission): Report.csv
+#   (one row per report version) and ScheduleA..I.csv whose rows carry only a
+#   ReportId. The header of every file was identical in the 2012_03, 2015_06,
+#   2018_06, 2021_01, 2024_01 and 2026_11 folders (2026-11-30 download), so
+#   these forms read by position and check the header.
+# - Legacy era, folders 1999 .. 2011 (one per report year, exported in 2018):
+#   Schedule<X>.csv for candidate committees and Schedule<X>_PAC.csv for PACs,
+#   party and referendum committees. There is no ScheduleA.csv in any legacy
+#   year (HTTP 404 for all 13), so candidate committees' itemized
+#   contributions before 2012 are not in the export. The files come in a
+#   "spaced" header layout (Committee Code, Trans Date, ...) and, for
+#   ScheduleA_PAC from 2004 and ScheduleD/ScheduleD_PAC in some years, an
+#   "upper-case" layout (COMMITTEE_CODE, TRANS_DATE, ...); the first 64 KB of
+#   every legacy file was checked to assign years to layouts (the patterns
+#   below), and the header check stops the run if a year is wrong.
+#
+# What is not mapped and why:
+# - Schedule F (debts owed), G and H (report totals): balances, not
+#   transactions. G's per-report totals are the easiest cross-check.
+# - Amendments. In COMET each amendment is a new ReportId whose schedules
+#   repeat the earlier version's rows (in the 2024_01 folder 83% of a first
+#   version's Schedule A rows reappear in its latest version), and every
+#   version stays in the export. Over all 177 month folders (2026-11-30),
+#   224,454 report rows share 185,466 ReportUIDs: 17.4% of rows are versions
+#   a later amendment replaced, holding 19.6% of Schedule A rows and 30.6% of
+#   Schedule A dollars (Schedule G totals), and only 40% of them have their
+#   replacement in the same month folder. The legacy files behave the same
+#   within one file: 2011 ScheduleD has 22% of its rows (22% of dollars) in
+#   versions with a lower Amended Count than a later version of the same
+#   Committee Code + Report Code; 2005 ScheduleD 38%, 2005 ScheduleA_PAC 34%.
+#   Dropping them needs a "keep the latest version of each report" rule, a
+#   group-wise filter (COMET: max AmendmentCount per ReportUID, read from
+#   Report.csv while reading a schedule file; legacy: max Amended Count per
+#   Committee Code + Report Code), which the config cannot express. Nothing
+#   is dropped; dsi-rse/climate-cabinet-campaign-finance-tracker#180 proposes
+#   the feature.
+# - The filer of a COMET schedule row. Schedule files name the committee
+#   only through ReportId; CommitteeCode and CommitteeName are in Report.csv.
+#   The config has no cross-file lookup (#180), so ReportId is the recipient_id /
+#   donor_id of every COMET transaction and the id of the comet_report
+#   Transactor form, which therefore has one row per report version rather
+#   than per committee (4,439 rows for 2,676 committees in 2024_01). Linkage
+#   is expected to merge them (same name, address, phone and email).
+# - Dates in two ScheduleA_PAC files: 2005 holds Excel serial numbers
+#   (38357 = 2005-01-05) in every date column and 2011 holds day-month with
+#   no year ("7-Jan"); both become null and are listed in coerced_values.csv.
+#   A "%excel_serial" date format would recover 2005 (#181).
+# - TRANS_TYPE "R" in legacy Schedule D (977 rows in 2011, 4,746 in 2005)
+#   looks like ordinary spending (Walgreens $3.14, office supplies), so it
+#   does not reverse the direction of those rows.
+#
+# Constant columns: a form has no raw column saying "this is a contribution"
+# or "the filer is an organization", so the reported_state column that
+# state_code_columns adds (always "va") is copied with duplicate_columns and
+# its one value mapped to the constant with enum_mapper (#182 proposes a
+# constant_columns key).
+
+base:
+  meta: True
+  state_code: va
+  read_csv_params:
+    sep: ","
+    # Windows-1252 (a right single quote is byte 0x92; the files are not
+    # UTF-8). The few undefined bytes are replaced rather than stopping the run
+    encoding: cp1252
+    encoding_errors: replace
+    # a name with an unescaped quote shifts a row (1 of 4,439 rows in
+    # 2024_01/Report.csv, 1 of 27,926 in its ScheduleD.csv); such rows are
+    # skipped with a warning rather than read under the wrong columns
+    on_bad_lines: warn
+    header: 0
+  state_code_columns:
+    - reported_state
+  # the folder is the year: 2005/ScheduleD.csv or 2024_01/ScheduleA.csv. For
+  # the monthly folders it is the year the reports were submitted, so a
+  # year range on standardize is a coarse filter (78% of a month's reports
+  # cover a period ending in the folder's year)
+  year_filter_filepath_regex: "^(\\d{4})(?:_\\d{2})?/"
+
+
+# ---------------------------------------------------------------------------
+# COMET era (2012_03 onward)
+# ---------------------------------------------------------------------------
+
+comet_report:
+  inherits: base
+  table_name: Transactor
+  path_pattern: "^\\d{4}_\\d{2}/Report\\.csv$"
+  duplicate_columns:
+    transactor_type_specific:
+      - transactor_type
+    reported_state:
+      - candidate--member--election_result--election--state
+  enum_mapper:
+    # 224,454 rows over all months: Candidate Campaign Committee 158,059,
+    # Political Action Committee 50,207, Political Party Committee 13,124,
+    # Referendum Committee 1,125, Out of State Political Committee 892 (+63
+    # spelled "Out Of State"), Inaugural Committee 658
+    transactor_type_specific:
+      Candidate Campaign Committee: Candidate Committee
+      Political Action Committee: Political Committee
+      Political Party Committee: Political Party
+      Referendum Committee: Ballot Committee
+      Out of State Political Committee: Political Committee
+      Out Of State Political Committee: Political Committee
+      Inaugural Committee: Other
+    transactor_type:
+      Candidate Campaign Committee: Organization
+      Political Action Committee: Organization
+      Political Party Committee: Organization
+      Referendum Committee: Organization
+      Out of State Political Committee: Organization
+      Out Of State Political Committee: Organization
+      Inaugural Committee: Organization
+    # Independent 57,785, Democratic 52,972, Republican 47,674, blank 63,753,
+    # Write-In 1,184, Libertarian 470 (+68 "Liberarian"), Constitution 222,
+    # Independent Green 159 (a separate Virginia party), Green 150, Forward 17
+    party:
+      Democratic: Democrat
+      Republican: Republican
+      Independent: Independent
+      Libertarian: Libertarian
+      Liberarian: Libertarian
+      Constitution: Constitution
+      Green: Green
+      Independent Green: Other
+      Write-In: Other
+      Forward: Other
+    # OfficeSought is free text (680 spellings). The 293 spellings with at
+    # least 5 rows are mapped (99.2% of the 157,681 non-blank rows); local
+    # offices the schema has no value for (school board, board of
+    # supervisors, sheriff, treasurer, clerk, soil and water director) are
+    # Other, and values that are not an office are mapped to null on purpose
+    candidate--member--election_result--election--office_sought:
+      'PAC':
+      'Inaugural Committee':
+      'N/A':
+      'n/a':
+      'NA':
+      'Local':
+      # State Representative
+      'Member House of Delegates': State Representative  # 15895
+      'Member, House Of Delegates': State Representative  # 5468
+      'Member House Of Delegates': State Representative  # 5118
+      'House of Delegates': State Representative  # 3463
+      'Delegate': State Representative  # 1407
+      'Virginia House of Delegates': State Representative  # 363
+      'Member, House of Delegates': State Representative  # 245
+      'HD': State Representative  # 161
+      'House': State Representative  # 111
+      'House of Delegate': State Representative  # 103
+      'House of Delegates - 31st District': State Representative  # 91
+      'VA House of Delegates': State Representative  # 71
+      'Member House of Delegates - 2001 LD Lines': State Representative  # 67
+      'Virginia House Delegate': State Representative  # 39
+      'Member, House of Delegate': State Representative  # 37
+      'State Delegate': State Representative  # 32
+      'House Of Delegates': State Representative  # 32
+      'Member House Of Delegates - Ptr': State Representative  # 32
+      'State House': State Representative  # 30
+      'House Delegate': State Representative  # 27
+      'Member House Of Delegates - Old': State Representative  # 20
+      'House of Delegates - 24th District': State Representative  # 15
+      'House of delegates': State Representative  # 8
+      'Virginia Delegate': State Representative  # 7
+      'Virginia House of Delegates District 17': State Representative  # 7
+      'DELEGATE': State Representative  # 7
+      'Delegate - 18th District': State Representative  # 6
+      'VA Delegate': State Representative  # 6
+      'Virginia House of Delegate': State Representative  # 6
+      'HoD': State Representative  # 6
+      # State Senator
+      'Member Senate of Virginia': State Senator  # 3855
+      'Member, Senate Of Virginia': State Senator  # 1903
+      'Member Senate Of Virginia': State Senator  # 1574
+      'State Senate': State Senator  # 1206
+      'Senate': State Senator  # 389
+      'Senator': State Senator  # 276
+      'SD': State Senator  # 257
+      'Senate of Virginia': State Senator  # 220
+      'State Senator': State Senator  # 170
+      'Member, Senate of Virginia': State Senator  # 164
+      'Virginia Senate': State Senator  # 160
+      'Member Senate of Virginia - 2001 SD Lines': State Senator  # 111
+      'Virginia State Senate': State Senator  # 71
+      'Member Senate Of Virginia - Old': State Senator  # 68
+      'VA Senate': State Senator  # 28
+      'VA State Senate': State Senator  # 24
+      'Senate of VA': State Senator  # 19
+      'State Senate - District 34': State Senator  # 16
+      'Member - Senate of Virginia': State Senator  # 14
+      'Senate Of Virginia': State Senator  # 13
+      'State Senate District 19': State Senator  # 7
+      'Member Senate Of Virginia - Ptr': State Senator  # 7
+      'State Senate - 28th District': State Senator  # 6
+      'SD33': State Senator  # 5
+      'SS': State Senator  # 5
+      # Governor
+      'Governor': Governor  # 2749
+      'Gov': Governor  # 5
+      # Lieutenant Governor
+      'Lieutenant Governor': Lieutenant Governor  # 820
+      'Lt. Governor': Lieutenant Governor  # 53
+      'LG': Lieutenant Governor  # 26
+      'Lt Governor': Lieutenant Governor  # 10
+      'Lieutenant Governor - 2001 CD Lines': Lieutenant Governor  # 8
+      'Lieutenant Governor of Virginia': Lieutenant Governor  # 5
+      # Attorney General
+      'Attorney General': Attorney General  # 582
+      'Attorney General of Virginia': Attorney General  # 5
+      # District Attorney (Commonwealth's Attorney)
+      'Commonwealth''s Attorney': District Attorney  # 5619
+      'Commonwealth Attorney': District Attorney  # 77
+      'Commonwealth''s Attorney - Special': District Attorney  # 20
+      'Commonwealth''s  Attorney': District Attorney  # 10
+      # Mayor
+      'Mayor': Mayor  # 4332
+      'Mayor - Leesburg': Mayor  # 171
+      'Mayor - Purcellville': Mayor  # 167
+      'Mayor of Richmond, Virginia': Mayor  # 61
+      'Mayor - Herndon': Mayor  # 48
+      'Mayor, Alexandria VA': Mayor  # 22
+      'Mayor of Norfolk': Mayor  # 20
+      'Mayor - Rocky Mount': Mayor  # 18
+      'Mayor - Special': Mayor  # 12
+      'Mayor - Christiansburg': Mayor  # 7
+      'Mayor - Onley': Mayor  # 7
+      'Virginia Beach Mayor': Mayor  # 5
+      # City Council (city and town councils)
+      'Member City Council': City Council  # 16238
+      'Member Town Council': City Council  # 1184
+      'Member City Council - At Large': City Council  # 879
+      'Member Town Council - Leesburg': City Council  # 540
+      'Member City Council - Special': City Council  # 528
+      'Member City Council - Superward': City Council  # 458
+      'Member City Council - Seat B': City Council  # 404
+      'Member City Council - Seat A': City Council  # 343
+      'Member Town Council - Purcellville': City Council  # 318
+      'Town Council': City Council  # 211
+      'Member Town Council At Large': City Council  # 155
+      'Member City Council - Kempsville': City Council  # 134
+      'Member Town Council - Special': City Council  # 133
+      'Member Town Council - Herndon': City Council  # 130
+      'Member City Council - Rose Hall': City Council  # 97
+      'Member City Council - Kempsville District': City Council  # 95
+      'Member City Council - Princess Anne': City Council  # 81
+      'Member City Council - Rose Hall District': City Council  # 81
+      'Member Town Council - Blacksburg': City Council  # 78
+      'Member Town Council - Leesburg - Special': City Council  # 76
+      'Member City Council - Princess Anne District': City Council  # 75
+      'Member City Council - Centerville District': City Council  # 64
+      'City Council': City Council  # 53
+      'Member City Council - Beach District': City Council  # 43
+      'Member Town Council - Wytheville': City Council  # 42
+      'Member City Council - Lynnhaven': City Council  # 41
+      'Member City Council - Ward C': City Council  # 38
+      'Member Town Council - Lovettsville': City Council  # 38
+      'Member City Council - Ward D': City Council  # 35
+      'Roanoke City Council': City Council  # 27
+      'Member City Council - Beach': City Council  # 25
+      'Member City Council - Bayside': City Council  # 23
+      'Member City Council - Western': City Council  # 22
+      'Member City Council - Central': City Council  # 20
+      'Council Member': City Council  # 20
+      'Member Town Council - South Boston': City Council  # 19
+      'Member Town Council - Colonial Beach': City Council  # 19
+      'Member City Council - Centerville': City Council  # 18
+      'Member City Council - Beach District - Special': City Council  # 18
+      'Member City Council - Bayside District': City Council  # 18
+      'Member Town Council - Christiansburg': City Council  # 17
+      'Member City Council - Eastern': City Council  # 17
+      'Member City Council - Lynnhaven District': City Council  # 13
+      'Member, City Council': City Council  # 13
+      'Member City Council - Ward A': City Council  # 12
+      'Member Town Council - Tazewell': City Council  # 12
+      'Norfolk City Council': City Council  # 11
+      'Member Town Council - Orange': City Council  # 9
+      'Member Town Council - Clifton Forge': City Council  # 8
+      'Member Town Council - Dumfries': City Council  # 7
+      'Norfolk City Council Superward': City Council  # 7
+      'City Council, Alexandria': City Council  # 7
+      'Roanoke CIty Council': City Council  # 7
+      'Member Town Council - Irvington': City Council  # 7
+      'Alexandria City Council': City Council  # 6
+      'Member Town Council - Glasgow': City Council  # 6
+      'Member City Council - Ward B': City Council  # 5
+      'Member City Council - Full Term (1st And 2nd) Unexpired Term (3rd And 4th)': City Council  # 5
+      # Other: local offices the schema has no value for
+      'Member School Board': Other  # 23694
+      'Member Board Of Supervisors': Other  # 11399
+      'Member Board of Supervisors': Other  # 11043
+      'Sheriff': Other  # 8635
+      'Treasurer': Other  # 4099
+      'Commissioner Of Revenue': Other  # 2227
+      'Clerk Of Court': Other  # 1877
+      'Clerk of Court': Other  # 1775
+      'Commissioner of Revenue': Other  # 1467
+      'Member School Board At Large': Other  # 1259
+      'Member County Board': Other  # 1146
+      'Member School Board - At Large': Other  # 996
+      'Member Board Of Supervisors At Large': Other  # 345
+      'Member School Board - Special': Other  # 249
+      'Chairman Board of Supervisors': Other  # 237
+      'Member Board Of Supervisors - At Large': Other  # 219
+      'Member Board of Supervisors At Large': Other  # 202
+      'School Board District B': Other  # 167
+      'School Board District A': Other  # 164
+      'Chairman - School Board': Other  # 154
+      'Chairman Board Of Supervisors': Other  # 150
+      'Member School Board - Superward': Other  # 138
+      'Chairman - Board of Supervisors': Other  # 135
+      'Chairman-Board of Supervisors': Other  # 119
+      'School Board District C': Other  # 111
+      'Treasurer - Special': Other  # 90
+      'School Board': Other  # 86
+      'Soil And Water Conservation Director Northern Virginia District': Other  # 86
+      'Supervisor': Other  # 83
+      'Member School Board - At Large Special': Other  # 81
+      'Member School Board - Beach District': Other  # 76
+      'Clerk of Court - Special': Other  # 65
+      'Member, School Board': Other  # 65
+      'Member Board of Supervisors - At Large': Other  # 64
+      'Fairfax County Board of Supervisors - Sully Distri': Other  # 60
+      'Soil And Water Conservation Director Virginia Dare District': Other  # 60
+      'Member School Board - East District': Other  # 56
+      'Loudoun County Board of Supervisors': Other  # 56
+      'Member School Board - Lynnhaven': Other  # 55
+      'Member School Board - Rose Hall District': Other  # 55
+      'Member School Board - Princess Anne': Other  # 54
+      'Member School Board - Rose Hall': Other  # 49
+      'Soil and Water Conservation Director Monacan District': Other  # 48
+      'County Board Member': Other  # 46
+      'Soil And Water Conservation Director Natural Bridge District': Other  # 40
+      'Commissioner of Revenue - Special': Other  # 39
+      'Chairman, Fairfax County Board of Supervisors': Other  # 39
+      'Soil And Water Conservation Director James River District': Other  # 39
+      'Fairfax County Supervisor': Other  # 38
+      'Chairman of the Fairfax County Board of Supervisor': Other  # 38
+      'Chairman - Board Of Supervisors': Other  # 38
+      'Chair': Other  # 36
+      'Member School Board - Centerville District': Other  # 36
+      'Member School Board - Kempsville District': Other  # 36
+      'Member School Board - Hampton Roads Seat A': Other  # 36
+      'Arlington County Board': Other  # 35
+      'Member School Board At Large - Special': Other  # 34
+      'Member School Board - Lynnhaven District': Other  # 34
+      'Soil And Water Conservation Director Mountain District': Other  # 34
+      'Member Board Of Supervisors - Special': Other  # 34
+      'Member School Board - Centerville': Other  # 33
+      'Member School Board - Kempsville': Other  # 31
+      'Member School Board - At Large (Special)': Other  # 29
+      'Soil And Water Conservation Director Lord Fairfax District': Other  # 29
+      'Soil And Water Conservation Director Prince William District': Other  # 29
+      'Member School Board - Beach': Other  # 28
+      'County Board': Other  # 28
+      'Soil And Water Conservation Director Loudoun District': Other  # 27
+      'Sheriff.': Other  # 27
+      'Member School Board - Ward D': Other  # 26
+      'Board of Supervisors': Other  # 25
+      'Chairman-Board Of Supervisors': Other  # 25
+      'Soil And Water Conservation Director Blue Ridge District': Other  # 25
+      'Soil And Water Conservation Director Monacan District': Other  # 24
+      'Member Board Of Supervisors Stonewall-Hawthorne': Other  # 23
+      'Chairman School Board': Other  # 23
+      'Soil And Water Conservation Director Colonial District': Other  # 23
+      'Member School Board - Ward B': Other  # 22
+      'FFX BOS -- Braddock': Other  # 20
+      'Soil And Water Conservation Director Henricopolis District': Other  # 17
+      'Soil And Water Conservation Director Skyline District': Other  # 17
+      'Arlington School Board': Other  # 17
+      'Member School Board At-Large': Other  # 16
+      'Soil And Water Conservation Director Shenandoah Valley District': Other  # 16
+      'Soil And Water Conservation Director Thomas Jefferson District': Other  # 16
+      'Soil And Water Conservation Director Tidewater District': Other  # 16
+      'Chairman': Other  # 15
+      'Soil And Water Conservation Director Peanut District': Other  # 15
+      'Soil And Water Conservation Director Appomattox River District': Other  # 15
+      'Soil And Water Conservation Director Culpeper District': Other  # 15
+      'School Board Chair, At Large': Other  # 14
+      'Blue Ridge District Supervisor': Other  # 14
+      'Chair, Prince William Board of County Supervisors': Other  # 14
+      'Soil And Water Conservation Director Lake Country District': Other  # 14
+      'Soil And Water Conservation Director Tri-County/City District': Other  # 14
+      'Soil And Water Conservation Director Halifax District': Other  # 14
+      'Member School Board - Bayside': Other  # 13
+      'School Board Member': Other  # 13
+      'Commissioner of the Revenue': Other  # 12
+      'Potomac District Supervisor': Other  # 12
+      'Soil And Water Conservation Director Northern Neck District': Other  # 12
+      'Member School Board - Ward C': Other  # 11
+      'School Board Chairman': Other  # 11
+      'Soil And Water Conservation Director Southside District': Other  # 11
+      'Town - LEESBURG': Other  # 10
+      'Election - DISTRICT C': Other  # 10
+      'Election - DISTRICT A': Other  # 10
+      'Fairfax County School Board At Large': Other  # 10
+      'Member Board of Supervisors - Special': Other  # 10
+      'Election - DISTRICT B': Other  # 9
+      'Soil And Water Conservation Director Evergreen District': Other  # 9
+      'Soil And Water Conservation Director Pittsylvania District': Other  # 9
+      'Soil And Water Conservation Director Peter Francisco District': Other  # 9
+      'Member-Arlington County Board': Other  # 8
+      'Hunter Mill District Supervisor': Other  # 8
+      'Dulles District Supervisor': Other  # 8
+      'Fairfax County Sheriff': Other  # 8
+      'FFC Supervisor': Other  # 8
+      'Soil And Water Conservation Director New River District': Other  # 8
+      'PWC Board of Supervisors - Woodbridge District': Other  # 8
+      'Soil And Water Conservation Director Big Walker District': Other  # 8
+      'Chairman of the Board of County Supervisors': Other  # 7
+      'Fairfax County Board of Supervisors': Other  # 7
+      'Sheriff of Fairfax County': Other  # 7
+      'FFX Co BOS - Braddock': Other  # 7
+      'Chairman of Board of Supervisors': Other  # 7
+      'Mason District Supervisor, Fairfax County Board of': Other  # 7
+      'Soil And Water Conservation Director Eastern Shore District': Other  # 7
+      'Soil And Water Conservation Director Hanover-Caroline District': Other  # 7
+      'Braddock District Supervisor, Fairfax County': Other  # 6
+      'FFX Co BOS -- Braddock District': Other  # 6
+      'Member School Board - Princess Anne District': Other  # 6
+      'Fairfax County Board of Supervisors Chairman': Other  # 6
+      'Soil And Water Conservation Director Three Rivers District': Other  # 6
+      'Soil And Water Conservation Director Piedmont District': Other  # 6
+      'Soil And Water Conservation Director Tazewell District': Other  # 6
+      'Fairfax County Board of Supervisors - Sully': Other  # 5
+      'Member School Board - West District': Other  # 5
+      'Chair of Board of Supervisors - Fairfax County': Other  # 5
+      'Member, Henrico County Board of Supervisors': Other  # 5
+      'Chairman of the School Board': Other  # 5
+      'Soil And Water Conservation Director Peaks Of Otter District': Other  # 5
+      'Mason district Supervisor': Other  # 5
+      'Chair, Prince William County Board of Supervisors': Other  # 5
+      'Soil And Water Conservation Director Chowan Basin District': Other  # 5
+      'Soil And Water Conservation Director Lonesome Pine District': Other  # 5
+      'Soil And Water Conservation Director Big Sandy District': Other  # 5
+      'Soil And Water Conservation Director Mountain Castles District': Other  # 5
+  column_details:
+    - raw_name: ReportId
+      type: str
+      standard_name: id
+      # unique across all 177 month folders; each amendment is a new ReportId
+
+    - raw_name: CommitteeCode
+      type: str
+      # the committee's own id (CC-15-00273, PAC-12-00664), the same across a
+      # committee's reports. The schema has no attribute for a second id, and
+      # the schedule files don't carry it, so it is not kept; see the header
+
+    - raw_name: CommitteeName
+      type: str
+      standard_name: full_name
+
+    - raw_name: CommitteeType
+      type: str
+      standard_name: transactor_type_specific
+
+    - raw_name: CandidateName
+      type: str
+      standard_name: candidate--member--full_name
+      # blank for PACs and parties; "Mr. Scott Anthony Surovell" for candidates
+
+    - raw_name: IsStateWide
+      type: str
+
+    - raw_name: IsGeneralAssembly
+      type: str
+
+    - raw_name: IsLocal
+      type: str
+
+    - raw_name: Party
+      type: str
+      standard_name: party
+
+    - raw_name: FecNumber
+      type: str
+
+    - raw_name: ReportYear
+      type: str
+
+    - raw_name: FilingDate
+      type: str
+
+    - raw_name: StartDate
+      type: str
+
+    - raw_name: EndDate
+      type: str
+
+    - raw_name: AddressLine1
+      type: str
+      standard_name: address--line_1
+
+    - raw_name: AddressLine2
+      type: str
+      standard_name: address--line_2
+
+    - raw_name: AddressLine3
+      type: str
+
+    - raw_name: City
+      type: str
+      standard_name: address--city
+
+    - raw_name: StateCode
+      type: str
+      standard_name: address--state
+
+    - raw_name: ZipCode
+      type: str
+      standard_name: address--zipcode
+
+    - raw_name: FilingType
+      type: str
+      # Report, Large Contribution Report, Large Expenditure Report
+
+    - raw_name: IsFinalReport
+      type: str
+
+    - raw_name: IsAmendment
+      type: str
+      # True for 38,771 of 224,454 report rows. See the header: a version an
+      # amendment replaced is still in the export, and this flag alone does
+      # not say which earlier ReportId it replaced
+
+    - raw_name: AmendmentCount
+      type: str
+
+    - raw_name: SubmitterPhone
+      type: str
+      standard_name: phone_number
+
+    - raw_name: SubmitterEmail
+      type: str
+      standard_name: email
+
+    - raw_name: ElectionCycle
+      type: str
+      # "11/2023": month and year of the election, not a plain year
+
+    - raw_name: ElectionCycleStartDate
+      type: str
+
+    - raw_name: ElectionCycleEndDate
+      type: str
+
+    - raw_name: OfficeSought
+      type: str
+      standard_name: candidate--member--election_result--election--office_sought
+
+    - raw_name: District
+      type: str
+      standard_name: candidate--member--election_result--election--district
+      # free text: "34", "House Of Delegates - 88th District", "Election - DISTRICT 1"
+
+    - raw_name: NoActivity
+      type: str
+
+    - raw_name: BalanceLastReportingPeriod
+      type: str
+
+    - raw_name: DateOfReferendum
+      type: str
+
+    - raw_name: SubmittedDate
+      type: str
+
+    - raw_name: AccountId
+      type: str
+
+    - raw_name: DueDate
+      type: str
+
+    - raw_name: IsXmlUpload
+      type: str
+
+    - raw_name: ReportUID
+      type: str
+      # shared by the versions of one report (25,804 of 26,360 multi-version
+      # UIDs have one committee and period); the key an amendment filter
+      # would group on
+
+
+comet_contributions:
+  inherits: base
+  table_name: Transaction
+  # Schedule A: itemized monetary contributions. Filed by the committee that
+  # received the money; the committee is known only by ReportId (see header)
+  path_pattern: "^\\d{4}_\\d{2}/ScheduleA\\.csv$"
+  reported_by: recipient
+  duplicate_columns:
+    reported_state:
+      - transaction_type
+  enum_mapper:
+    transaction_type:
+      va: contribution
+    donor--transactor_type:
+      "True": Individual
+      "False": Organization
+  column_details:
+    - raw_name: ReportId
+      type: str
+      standard_name: recipient_id
+
+    - raw_name: CommitteeContactId
+      type: str
+      # the filer's own contact id for the donor; blank for many committee
+      # donors and not comparable across filers, so not kept
+
+    - raw_name: FirstName
+      type: str
+      standard_name: donor--first_name
+
+    - raw_name: MiddleName
+      type: str
+      standard_name: donor--middle_name
+
+    - raw_name: LastOrCompanyName
+      type: str
+      standard_name: donor--last_name
+      # a person's last name or an organization's name; IsIndividual tells
+      # which, and clean moves organization names to full_name
+
+    - raw_name: Prefix
+      type: str
+      standard_name: donor--name_prefix
+
+    - raw_name: Suffix
+      type: str
+      standard_name: donor--name_suffix
+
+    - raw_name: NameOfEmployer
+      type: str
+      standard_name: donor--employer--organization--full_name
+
+    - raw_name: OccupationOrTypeOfBusiness
+      type: str
+      standard_name: donor--employer--role
+
+    - raw_name: PrimaryCityAndStateOfEmploymentOrBusiness
+      type: str
+      # "Falls Church", "Richmond VA", "Arlington, VA": city and state in one
+      # free-text field, not kept
+
+    - raw_name: AddressLine1
+      type: str
+      standard_name: donor--address--line_1
+
+    - raw_name: AddressLine2
+      type: str
+      standard_name: donor--address--line_2
+
+    - raw_name: City
+      type: str
+      standard_name: donor--address--city
+
+    - raw_name: StateCode
+      type: str
+      standard_name: donor--address--state
+
+    - raw_name: ZipCode
+      type: str
+      standard_name: donor--address--zipcode
+
+    - raw_name: IsIndividual
+      type: str
+      standard_name: donor--transactor_type
+      # True 84,500 / False 4,987 in 2024_01
+
+    - raw_name: TransactionDate
+      type: str
+      standard_name: date
+      # the date of the contribution (the report's dates are in Report.csv);
+      # 11/03/2023 in every row of the sampled folders
+      date_format: "%m/%d/%Y"
+
+    - raw_name: Amount
+      type: str
+      standard_name: amount
+      # "300.00", ".05"; always positive in the sampled folders. Read as text
+      # so a shifted row becomes null rather than stopping the run
+      post_load_float: True
+
+    - raw_name: TotalToDate
+      type: str
+      # the donor's aggregate for the election cycle, not a transaction
+
+    - raw_name: ScheduleAId
+      type: str
+      standard_name: source_identifier
+      # unique per row (89,487 distinct in 89,487 rows of 2024_01; a global
+      # sequence, so distinct across months too)
+
+    - raw_name: ScheduleId
+      type: str
+      # blank in every sampled row
+
+    - raw_name: ReportUID
+      type: str
+
+
+comet_in_kind_contributions:
+  inherits: comet_contributions
+  # Schedule B: in-kind contributions. Same columns as Schedule A plus the
+  # valuation basis and what was given
+  path_pattern: "^\\d{4}_\\d{2}/ScheduleB\\.csv$"
+  enum_mapper:
+    transaction_type:
+      va: in_kind_contribution
+    donor--transactor_type:
+      "True": Individual
+      "False": Organization
+  column_details:
+    - raw_name: TransactionDate
+      type: str
+      standard_name: date
+      # Schedule B alone writes "2023-07-08 00:00:00" (every row of every
+      # sampled folder)
+      date_format: "%Y-%m-%d %H:%M:%S"
+
+    - raw_name: ScheduleBId
+      type: str
+      standard_name: source_identifier
+
+    - raw_name: ValuationBasis
+      type: str
+      # Actual Cost / Fair Market Value (also written without spaces)
+
+    - raw_name: ProductOrService
+      type: str
+      standard_name: description
+  column_order:
+    - ReportId
+    - CommitteeContactId
+    - FirstName
+    - MiddleName
+    - LastOrCompanyName
+    - Prefix
+    - Suffix
+    - NameOfEmployer
+    - OccupationOrTypeOfBusiness
+    - PrimaryCityAndStateOfEmploymentOrBusiness
+    - AddressLine1
+    - AddressLine2
+    - City
+    - StateCode
+    - ZipCode
+    - IsIndividual
+    - TransactionDate
+    - Amount
+    - TotalToDate
+    - ScheduleBId
+    - ValuationBasis
+    - ProductOrService
+    - ScheduleId
+    - ReportUID
+
+
+comet_other_receipts:
+  inherits: comet_contributions
+  # Schedule C: rebates, refunds, interest and other receipts (ReceiptType is
+  # free text: "Interest", "Refund", "Dividends"). Money paid to the filer,
+  # not a contribution, so transaction_type is other
+  path_pattern: "^\\d{4}_\\d{2}/ScheduleC\\.csv$"
+  enum_mapper:
+    transaction_type:
+      va: other
+    donor--transactor_type:
+      "True": Individual
+      "False": Organization
+  column_details:
+    - raw_name: ScheduleCId
+      type: str
+      standard_name: source_identifier
+
+    - raw_name: ReceiptType
+      type: str
+      standard_name: description
+  column_order:
+    - ReportId
+    - CommitteeContactId
+    - FirstName
+    - MiddleName
+    - LastOrCompanyName
+    - Prefix
+    - Suffix
+    - AddressLine1
+    - AddressLine2
+    - City
+    - StateCode
+    - ZipCode
+    - IsIndividual
+    - TransactionDate
+    - Amount
+    - ScheduleCId
+    - ReceiptType
+    - ScheduleId
+    - ReportUID
+
+
+comet_expenditures:
+  inherits: base
+  table_name: Transaction
+  # Schedule D: expenditures. Filed by the committee that paid; the payee is
+  # the recipient
+  path_pattern: "^\\d{4}_\\d{2}/ScheduleD\\.csv$"
+  reported_by: donor
+  duplicate_columns:
+    reported_state:
+      - transaction_type
+  enum_mapper:
+    transaction_type:
+      va: expenditure
+    recipient--transactor_type:
+      "True": Individual
+      "False": Organization
+  column_details:
+    - raw_name: ScheduleDId
+      type: str
+      standard_name: source_identifier
+      # unique per row (27,926 distinct in 27,926 rows of 2024_01)
+
+    - raw_name: ReportId
+      type: str
+      standard_name: donor_id
+
+    - raw_name: CommitteeContactId
+      type: str
+
+    - raw_name: FirstName
+      type: str
+      standard_name: recipient--first_name
+
+    - raw_name: MiddleName
+      type: str
+      standard_name: recipient--middle_name
+
+    - raw_name: LastOrCompanyName
+      type: str
+      standard_name: recipient--last_name
+
+    - raw_name: Prefix
+      type: str
+      standard_name: recipient--name_prefix
+
+    - raw_name: Suffix
+      type: str
+      standard_name: recipient--name_suffix
+
+    - raw_name: AddressLine1
+      type: str
+      standard_name: recipient--address--line_1
+
+    - raw_name: AddressLine2
+      type: str
+      standard_name: recipient--address--line_2
+
+    - raw_name: City
+      type: str
+      standard_name: recipient--address--city
+
+    - raw_name: StateCode
+      type: str
+      standard_name: recipient--address--state
+
+    - raw_name: ZipCode
+      type: str
+      standard_name: recipient--address--zipcode
+
+    - raw_name: IsIndividual
+      type: str
+      standard_name: recipient--transactor_type
+      # False 22,673 / True 5,253 in 2024_01
+
+    - raw_name: TransactionDate
+      type: str
+      standard_name: date
+      date_format: "%m/%d/%Y"
+
+    - raw_name: Amount
+      type: str
+      standard_name: amount
+      post_load_float: True
+
+    - raw_name: AuthorizingName
+      type: str
+      # the committee officer who authorized the payment
+
+    - raw_name: ItemOrService
+      type: str
+      standard_name: description
+
+    - raw_name: ScheduleId
+      type: str
+
+    - raw_name: ReportUID
+      type: str
+
+
+comet_loans:
+  inherits: base
+  table_name: Transaction
+  # Schedule E: loans. TransactionType R is a loan received (lender pays the
+  # committee: 192 rows in 2024_01) and P a repayment (committee pays the
+  # lender: 462 rows), so P rows are reversed. Columns are mapped as for a
+  # loan received: the lender is the donor and the committee the recipient.
+  # The committee filed the rows, so reported_by is recipient for R and
+  # becomes donor for the reversed P rows. The co-borrower columns are blank
+  # in all but 2 of the sampled rows and are not kept
+  path_pattern: "^\\d{4}_\\d{2}/ScheduleE\\.csv$"
+  reported_by: recipient
+  duplicate_columns:
+    transaction_type:
+      - transaction_direction
+  enum_mapper:
+    transaction_type:
+      R: loan
+      P: loan_payment
+    transaction_direction:
+      P: reverse
+    donor--transactor_type:
+      "True": Individual
+      "False": Organization
+  column_details:
+    - raw_name: ReportId
+      type: str
+      standard_name: recipient_id
+
+    - raw_name: TransactionDate
+      type: str
+      standard_name: date
+      date_format: "%m/%d/%Y"
+
+    - raw_name: Amount
+      type: str
+      standard_name: amount
+      post_load_float: True
+
+    - raw_name: ScheduleEId
+      type: str
+      standard_name: source_identifier
+
+    - raw_name: LenderCommitteeContactId
+      type: str
+
+    - raw_name: LenderFirstName
+      type: str
+      standard_name: donor--first_name
+
+    - raw_name: LenderMiddleName
+      type: str
+      standard_name: donor--middle_name
+
+    - raw_name: LenderLastOrCompanyName
+      type: str
+      standard_name: donor--last_name
+
+    - raw_name: LenderPrefix
+      type: str
+      standard_name: donor--name_prefix
+
+    - raw_name: LenderSuffix
+      type: str
+      standard_name: donor--name_suffix
+
+    - raw_name: LenderAddressLine1
+      type: str
+      standard_name: donor--address--line_1
+
+    - raw_name: LenderAddressLine2
+      type: str
+      standard_name: donor--address--line_2
+
+    - raw_name: LenderCity
+      type: str
+      standard_name: donor--address--city
+
+    - raw_name: LenderState
+      type: str
+      standard_name: donor--address--state
+
+    - raw_name: LenderZipCode
+      type: str
+      standard_name: donor--address--zipcode
+
+    - raw_name: LenderIsIndividual
+      type: str
+      standard_name: donor--transactor_type
+
+    - raw_name: CoBorrowerCommitteeContactId
+      type: str
+
+    - raw_name: CoBorrowerFirstName
+      type: str
+
+    - raw_name: CoBorrowerMiddleName
+      type: str
+
+    - raw_name: CoBorrowerLastOrCompanyName
+      type: str
+
+    - raw_name: CoBorrowerPrefix
+      type: str
+
+    - raw_name: CoBorrowerSuffix
+      type: str
+
+    - raw_name: CoBorrowerAddressLine1
+      type: str
+
+    - raw_name: CoBorrowerAddressLine2
+      type: str
+
+    - raw_name: CoBorrowerCity
+      type: str
+
+    - raw_name: CoBorrowerState
+      type: str
+
+    - raw_name: CoBorrowerZipCode
+      type: str
+
+    - raw_name: CoBorrowerIsIndividual
+      type: str
+
+    - raw_name: TransactionType
+      type: str
+      standard_name: transaction_type
+
+    - raw_name: LoanBalance
+      type: str
+
+    - raw_name: ScheduleId
+      type: str
+
+    - raw_name: ReportUID
+      type: str
+
+
+comet_surplus_dispositions:
+  inherits: comet_expenditures
+  # Schedule I: disposition of surplus funds when a committee closes (paid to
+  # a charity, a successor committee or back to contributors). Money the
+  # committee paid out, filed by the committee, typed other
+  path_pattern: "^\\d{4}_\\d{2}/ScheduleI\\.csv$"
+  enum_mapper:
+    transaction_type:
+      va: other
+    recipient--transactor_type:
+      "True": Individual
+      "False": Organization
+  column_details:
+    - raw_name: ScheduleIId
+      type: str
+      standard_name: source_identifier
+
+    - raw_name: TypeOfDisposition
+      type: str
+      standard_name: description
+  column_order:
+    - ReportId
+    - ScheduleId
+    - ScheduleIId
+    - CommitteeContactId
+    - FirstName
+    - MiddleName
+    - LastOrCompanyName
+    - Prefix
+    - Suffix
+    - AddressLine1
+    - AddressLine2
+    - City
+    - StateCode
+    - ZipCode
+    - IsIndividual
+    - TransactionDate
+    - Amount
+    - AuthorizingName
+    - TypeOfDisposition
+    - ReportUID
+
+
+# ---------------------------------------------------------------------------
+# Legacy era (1999-2011), "spaced" header layout
+# ---------------------------------------------------------------------------
+# Every row repeats the filing committee (Committee Code is the committee's
+# id: CC980053, 91-157), the report it came from (Report Code, period and due
+# date, Amended Count) and the committee's officer: the candidate
+# (Officer Position "CandOfficer") in Schedule<X>.csv, the treasurer in
+# Schedule<X>_PAC.csv. Trans Type is R for money received and P for money
+# paid; Trans Date is the transaction's date, written mm/dd/yyyy in every
+# sampled spaced file; Date Received is the report's.
+
+legacy_spaced_base:
+  meta: True
+  inherits: base
+  table_name: Transaction
+  read_csv_params:
+    sep: ","
+    # these files start with a UTF-8 byte order mark before a quoted header;
+    # read as latin-1 the mark sticks to the first column name, so they are
+    # read as UTF-8 (which also decodes correctly) with the mark removed
+    encoding: utf-8-sig
+    encoding_errors: replace
+    on_bad_lines: warn
+    header: 0
+  # columns are mapped for money paid to the committee (contributions,
+  # receipts, loans received): the committee is the recipient. The
+  # expenditure and surplus forms re-map the same raw columns the other way
+  reported_by: recipient
+  duplicate_columns:
+    reported_state:
+      - recipient--transactor_type
+      - recipient--transactor_type_specific
+  column_details:
+    - raw_name: Committee Code
+      type: str
+      standard_name: recipient_id
+
+    - raw_name: Committee Name
+      type: str
+      standard_name: recipient--full_name
+
+    - raw_name: Report Year
+      type: Int16
+      standard_name: year
+      # the year the report covers; for the two ScheduleA_PAC files whose
+      # dates are unreadable it is the only date information
+
+    - raw_name: Report Due Date
+      type: str
+
+    - raw_name: Report Code
+      type: str
+      # identifies the report within the year (CC20110005, APRN15_99)
+
+    - raw_name: Report Start Date
+      type: str
+
+    - raw_name: Report Ending Date
+      type: str
+
+    - raw_name: Fling Source Type
+      type: str
+      # sic; E electronic, D data entry
+
+    - raw_name: Filing Type
+      type: str
+      # R report, A amendment, F final. See the header on amendments
+
+    - raw_name: Amended Count
+      type: str
+      # blank through 2003, 0..5 from 2004
+
+    - raw_name: Date Received
+      type: str
+      # when the report was received, not the transaction's date
+
+    - raw_name: Filing Status
+      type: str
+      # T timely, L late, R and A rare; not a superseded marker
+
+    - raw_name: Officer Position
+      type: str
+
+    - raw_name: Last Name
+      type: str
+      standard_name: recipient--candidate--member--last_name
+
+    - raw_name: First Name
+      type: str
+      standard_name: recipient--candidate--member--first_name
+
+    - raw_name: Middle Name
+      type: str
+      standard_name: recipient--candidate--member--middle_name
+
+    - raw_name: Office Code
+      type: str
+      standard_name: recipient--candidate--member--election_result--election--office_sought
+
+    - raw_name: Office Sub Code
+      type: str
+      standard_name: recipient--candidate--member--election_result--election--district
+
+    - raw_name: Party
+      type: str
+      standard_name: recipient--party
+
+    - raw_name: Entity Name
+      type: str
+      standard_name: donor--full_name
+      # one field for a person ("Harris Steve": last name first, no comma)
+      # or an organization; there is no separate given-name column
+
+    - raw_name: Entity Address
+      type: str
+      standard_name: donor--address--line_1
+
+    - raw_name: Entity City
+      type: str
+      standard_name: donor--address--city
+
+    - raw_name: Entity State
+      type: str
+      standard_name: donor--address--state
+
+    - raw_name: Entity Zip
+      type: str
+      standard_name: donor--address--zipcode
+
+    - raw_name: Entity Occupation
+      type: str
+      standard_name: donor--employer--role
+
+    - raw_name: Entity Place Of Business
+      type: str
+      # "Richmond VA": city and state in one field, not kept
+
+    - raw_name: Trans Type
+      type: str
+      standard_name: transaction_type
+
+    - raw_name: Trans Date
+      type: str
+      standard_name: date
+      date_format: "%m/%d/%Y"
+
+    - raw_name: Trans Amount
+      type: str
+      standard_name: amount
+      # "250.00"; 4 of 4,368 rows in 1999/ScheduleD.csv are negative and are
+      # kept as written
+      post_load_float: True
+
+    - raw_name: Trans Agg To Date
+      type: str
+
+    - raw_name: Trans Value Basis
+      type: str
+
+    - raw_name: Trans Service Or Goods
+      type: str
+      standard_name: description
+
+    - raw_name: Entity Employer
+      type: str
+      standard_name: donor--employer--organization--full_name
+
+
+legacy_candidate_in_kind_contributions:
+  inherits: legacy_spaced_base
+  # ScheduleB.csv 1999-2011 (2000 is missing from the server): in-kind
+  # contributions to candidate committees. Trans Type is R in every row
+  path_pattern: "^\\d{4}/ScheduleB\\.csv$"
+  enum_mapper:
+    transaction_type:
+      R: in_kind_contribution
+      C: in_kind_contribution # 1 row in 1999; "0" on another is left null
+    recipient--transactor_type:
+      va: Organization
+    recipient--transactor_type_specific:
+      va: Candidate Committee
+    # Office Code over all legacy files: HOD 77,878, SEN 35,977, GOV 18,214,
+    # BOS 11,381, AG 4,853, SB 3,712, LG 3,243, SF 3,106, CA 1,451, CC 874,
+    # TR 457, CR 401, COC 384, MAYOR 273, TC 93, XL 52. XL appears on 2001
+    # lieutenant governor committees (Tim Kaine for Lieutenant Governor)
+    recipient--candidate--member--election_result--election--office_sought:
+      HOD: State Representative
+      SEN: State Senator
+      GOV: Governor
+      LG: Lieutenant Governor
+      XL: Lieutenant Governor
+      AG: Attorney General
+      CA: District Attorney # Commonwealth's Attorney
+      MAYOR: Mayor
+      CC: City Council
+      TC: City Council # town council
+      BOS: Other # board of supervisors
+      SB: Other # school board
+      SF: Other # sheriff
+      TR: Other # treasurer
+      CR: Other # commissioner of revenue
+      COC: Other # clerk of court
+    recipient--party:
+      Virginia Republican Party: Republican
+      Virginia Democratic Party: Democrat
+      Independent: Independent
+      Other: Other
+  column_order:
+    - Committee Code
+    - Committee Name
+    - Report Year
+    - Report Due Date
+    - Report Code
+    - Report Start Date
+    - Report Ending Date
+    - Fling Source Type
+    - Filing Type
+    - Amended Count
+    - Date Received
+    - Filing Status
+    - Officer Position
+    - Last Name
+    - First Name
+    - Middle Name
+    - Office Code
+    - Office Sub Code
+    - Party
+    - Entity Name
+    - Entity Address
+    - Entity City
+    - Entity State
+    - Entity Zip
+    - Entity Occupation
+    - Entity Place Of Business
+    - Trans Type
+    - Trans Date
+    - Trans Amount
+    - Trans Agg To Date
+    - Trans Value Basis
+    - Trans Service Or Goods
+    - Entity Employer
+
+
+legacy_candidate_other_receipts:
+  inherits: legacy_candidate_in_kind_contributions
+  # ScheduleC.csv: rebates, refunds, interest and other receipts
+  path_pattern: "^\\d{4}/ScheduleC\\.csv$"
+  enum_mapper:
+    transaction_type:
+      R: other
+    recipient--transactor_type:
+      va: Organization
+    recipient--transactor_type_specific:
+      va: Candidate Committee
+    recipient--candidate--member--election_result--election--office_sought:
+      HOD: State Representative
+      SEN: State Senator
+      GOV: Governor
+      LG: Lieutenant Governor
+      XL: Lieutenant Governor
+      AG: Attorney General
+      CA: District Attorney
+      MAYOR: Mayor
+      CC: City Council
+      TC: City Council
+      BOS: Other
+      SB: Other
+      SF: Other
+      TR: Other
+      CR: Other
+      COC: Other
+    recipient--party:
+      Virginia Republican Party: Republican
+      Virginia Democratic Party: Democrat
+      Independent: Independent
+      Other: Other
+
+
+legacy_candidate_loans:
+  inherits: legacy_candidate_in_kind_contributions
+  # ScheduleE.csv: loans. Trans Type R is a loan received (790 rows in 2011)
+  # and P a repayment (406), which is reversed so the committee becomes the
+  # donor. A few rows are F or A (3-10 per year) and get no type
+  path_pattern: "^\\d{4}/ScheduleE\\.csv$"
+  duplicate_columns:
+    reported_state:
+      - recipient--transactor_type
+      - recipient--transactor_type_specific
+    transaction_type:
+      - transaction_direction
+  enum_mapper:
+    transaction_type:
+      R: loan
+      P: loan_payment
+    transaction_direction:
+      P: reverse
+    recipient--transactor_type:
+      va: Organization
+    recipient--transactor_type_specific:
+      va: Candidate Committee
+    recipient--candidate--member--election_result--election--office_sought:
+      HOD: State Representative
+      SEN: State Senator
+      GOV: Governor
+      LG: Lieutenant Governor
+      XL: Lieutenant Governor
+      AG: Attorney General
+      CA: District Attorney
+      MAYOR: Mayor
+      CC: City Council
+      TC: City Council
+      BOS: Other
+      SB: Other
+      SF: Other
+      TR: Other
+      CR: Other
+      COC: Other
+    recipient--party:
+      Virginia Republican Party: Republican
+      Virginia Democratic Party: Democrat
+      Independent: Independent
+      Other: Other
+
+
+legacy_candidate_expenditures:
+  inherits: legacy_candidate_in_kind_contributions
+  # ScheduleD.csv in 1999, 2000 and 2002 (the other years use the upper-case
+  # layout below): expenditures. Filed by the paying committee, so the
+  # committee columns are re-mapped to the donor and the entity (payee) to
+  # the recipient. Trans Type is P in nearly every row; the R rows (15 of
+  # 4,368 in 1999) look like ordinary spending and are not reversed
+  path_pattern: "^(?:1999|2000|2002)/ScheduleD\\.csv$"
+  reported_by: donor
+  duplicate_columns:
+    reported_state:
+      - donor--transactor_type
+      - donor--transactor_type_specific
+  enum_mapper:
+    transaction_type:
+      P: expenditure
+      R: expenditure
+    donor--transactor_type:
+      va: Organization
+    donor--transactor_type_specific:
+      va: Candidate Committee
+    donor--candidate--member--election_result--election--office_sought:
+      HOD: State Representative
+      SEN: State Senator
+      GOV: Governor
+      LG: Lieutenant Governor
+      XL: Lieutenant Governor
+      AG: Attorney General
+      CA: District Attorney
+      MAYOR: Mayor
+      CC: City Council
+      TC: City Council
+      BOS: Other
+      SB: Other
+      SF: Other
+      TR: Other
+      CR: Other
+      COC: Other
+    donor--party:
+      Virginia Republican Party: Republican
+      Virginia Democratic Party: Democrat
+      Independent: Independent
+      Other: Other
+  column_details:
+    - raw_name: Committee Code
+      type: str
+      standard_name: donor_id
+
+    - raw_name: Committee Name
+      type: str
+      standard_name: donor--full_name
+
+    - raw_name: Last Name
+      type: str
+      standard_name: donor--candidate--member--last_name
+
+    - raw_name: First Name
+      type: str
+      standard_name: donor--candidate--member--first_name
+
+    - raw_name: Middle Name
+      type: str
+      standard_name: donor--candidate--member--middle_name
+
+    - raw_name: Office Code
+      type: str
+      standard_name: donor--candidate--member--election_result--election--office_sought
+
+    - raw_name: Office Sub Code
+      type: str
+      standard_name: donor--candidate--member--election_result--election--district
+
+    - raw_name: Party
+      type: str
+      standard_name: donor--party
+
+    - raw_name: Entity Name
+      type: str
+      standard_name: recipient--full_name
+
+    - raw_name: Entity Address
+      type: str
+      standard_name: recipient--address--line_1
+
+    - raw_name: Entity City
+      type: str
+      standard_name: recipient--address--city
+
+    - raw_name: Entity State
+      type: str
+      standard_name: recipient--address--state
+
+    - raw_name: Entity Zip
+      type: str
+      standard_name: recipient--address--zipcode
+
+    - raw_name: Entity Occupation
+      type: str
+      standard_name: recipient--employer--role
+
+    - raw_name: Entity Employer
+      type: str
+      standard_name: recipient--employer--organization--full_name
+
+
+legacy_candidate_surplus_dispositions:
+  inherits: legacy_candidate_expenditures
+  # ScheduleI.csv: disposition of surplus funds, paid out by the committee.
+  # Trans Type is P (161 of 161 rows in 2011); earlier years also hold a few
+  # R and F rows, typed other all the same since the schedule is payments
+  path_pattern: "^\\d{4}/ScheduleI\\.csv$"
+  enum_mapper:
+    transaction_type:
+      P: other
+      R: other
+      F: other
+    donor--transactor_type:
+      va: Organization
+    donor--transactor_type_specific:
+      va: Candidate Committee
+    donor--candidate--member--election_result--election--office_sought:
+      HOD: State Representative
+      SEN: State Senator
+      GOV: Governor
+      LG: Lieutenant Governor
+      XL: Lieutenant Governor
+      AG: Attorney General
+      CA: District Attorney
+      MAYOR: Mayor
+      CC: City Council
+      TC: City Council
+      BOS: Other
+      SB: Other
+      SF: Other
+      TR: Other
+      CR: Other
+      COC: Other
+    donor--party:
+      Virginia Republican Party: Republican
+      Virginia Democratic Party: Democrat
+      Independent: Independent
+      Other: Other
+
+
+# PAC files in the spaced layout: the same columns without Office Code,
+# Office Sub Code and Party, and the officer is the treasurer, not a
+# candidate. Committee types are mixed (PACs, party committees, referendum
+# committees, federal PACs) and the files don't say which, so only
+# transactor_type is set.
+
+legacy_pac_in_kind_contributions:
+  inherits: legacy_spaced_base
+  # ScheduleB_PAC.csv 1999-2011
+  path_pattern: "^\\d{4}/ScheduleB_PAC\\.csv$"
+  duplicate_columns:
+    reported_state:
+      - recipient--transactor_type
+  enum_mapper:
+    transaction_type:
+      R: in_kind_contribution
+    recipient--transactor_type:
+      va: Organization
+  column_details:
+    - raw_name: Last Name
+      type: str
+      standard_name: recipient--treasurer--member--last_name
+
+    - raw_name: First Name
+      type: str
+      standard_name: recipient--treasurer--member--first_name
+
+    - raw_name: Middle Name
+      type: str
+      standard_name: recipient--treasurer--member--middle_name
+  column_order:
+    - Committee Code
+    - Committee Name
+    - Report Year
+    - Report Due Date
+    - Report Code
+    - Report Start Date
+    - Report Ending Date
+    - Fling Source Type
+    - Filing Type
+    - Amended Count
+    - Date Received
+    - Filing Status
+    - Officer Position
+    - Last Name
+    - First Name
+    - Middle Name
+    - Entity Name
+    - Entity Address
+    - Entity City
+    - Entity State
+    - Entity Zip
+    - Entity Occupation
+    - Entity Place Of Business
+    - Trans Type
+    - Trans Date
+    - Trans Amount
+    - Trans Agg To Date
+    - Trans Value Basis
+    - Trans Service Or Goods
+    - Entity Employer
+
+
+legacy_pac_other_receipts:
+  inherits: legacy_pac_in_kind_contributions
+  # ScheduleC_PAC.csv 1999-2011
+  path_pattern: "^\\d{4}/ScheduleC_PAC\\.csv$"
+  enum_mapper:
+    transaction_type:
+      R: other
+    recipient--transactor_type:
+      va: Organization
+
+
+legacy_pac_loans:
+  inherits: legacy_pac_in_kind_contributions
+  # ScheduleE_PAC.csv 1999-2011; R loans received, P repayments (reversed)
+  path_pattern: "^\\d{4}/ScheduleE_PAC\\.csv$"
+  duplicate_columns:
+    reported_state:
+      - recipient--transactor_type
+    transaction_type:
+      - transaction_direction
+  enum_mapper:
+    transaction_type:
+      R: loan
+      P: loan_payment
+    transaction_direction:
+      P: reverse
+    recipient--transactor_type:
+      va: Organization
+
+
+legacy_pac_contributions:
+  inherits: legacy_pac_in_kind_contributions
+  # ScheduleA_PAC.csv 1999-2003: itemized contributions to PACs and party
+  # committees, 28 columns (no valuation columns, Entity Employer before the
+  # transaction columns). From 2004 the file uses the upper-case layout
+  path_pattern: "^(?:1999|200[0-3])/ScheduleA_PAC\\.csv$"
+  enum_mapper:
+    transaction_type:
+      R: contribution
+    recipient--transactor_type:
+      va: Organization
+  column_order:
+    - Committee Code
+    - Committee Name
+    - Report Year
+    - Report Due Date
+    - Report Code
+    - Report Start Date
+    - Report Ending Date
+    - Fling Source Type
+    - Filing Type
+    - Amended Count
+    - Date Received
+    - Filing Status
+    - Officer Position
+    - Last Name
+    - First Name
+    - Middle Name
+    - Entity Name
+    - Entity Address
+    - Entity City
+    - Entity State
+    - Entity Zip
+    - Entity Occupation
+    - Entity Place Of Business
+    - Entity Employer
+    - Trans Type
+    - Trans Date
+    - Trans Amount
+    - Trans Agg To Date
+
+
+legacy_pac_expenditures:
+  inherits: legacy_pac_in_kind_contributions
+  # ScheduleD_PAC.csv in 1999-2003, 2008 and 2010 (the other years use the
+  # upper-case layout): expenditures, filed by the paying committee
+  path_pattern: "^(?:1999|200[0-3]|2008|2010)/ScheduleD_PAC\\.csv$"
+  reported_by: donor
+  duplicate_columns:
+    reported_state:
+      - donor--transactor_type
+  enum_mapper:
+    transaction_type:
+      P: expenditure
+      R: expenditure
+    donor--transactor_type:
+      va: Organization
+  column_details:
+    - raw_name: Committee Code
+      type: str
+      standard_name: donor_id
+
+    - raw_name: Committee Name
+      type: str
+      standard_name: donor--full_name
+
+    - raw_name: Last Name
+      type: str
+      standard_name: donor--treasurer--member--last_name
+
+    - raw_name: First Name
+      type: str
+      standard_name: donor--treasurer--member--first_name
+
+    - raw_name: Middle Name
+      type: str
+      standard_name: donor--treasurer--member--middle_name
+
+    - raw_name: Entity Name
+      type: str
+      standard_name: recipient--full_name
+
+    - raw_name: Entity Address
+      type: str
+      standard_name: recipient--address--line_1
+
+    - raw_name: Entity City
+      type: str
+      standard_name: recipient--address--city
+
+    - raw_name: Entity State
+      type: str
+      standard_name: recipient--address--state
+
+    - raw_name: Entity Zip
+      type: str
+      standard_name: recipient--address--zipcode
+
+    - raw_name: Entity Occupation
+      type: str
+      standard_name: recipient--employer--role
+
+    - raw_name: Entity Employer
+      type: str
+      standard_name: recipient--employer--organization--full_name
+
+
+legacy_pac_surplus_dispositions:
+  inherits: legacy_pac_expenditures
+  # ScheduleI_PAC.csv 1999-2011: surplus paid out by the committee
+  path_pattern: "^\\d{4}/ScheduleI_PAC\\.csv$"
+  enum_mapper:
+    transaction_type:
+      P: other
+      R: other
+      F: other
+    donor--transactor_type:
+      va: Organization
+
+
+# ---------------------------------------------------------------------------
+# Legacy era, upper-case header layout
+# ---------------------------------------------------------------------------
+# ScheduleA_PAC.csv 2004-2011, ScheduleD.csv 2001 and 2003-2011,
+# ScheduleD_PAC.csv 2004-2007, 2009 and 2011. Same information with
+# COMMITTEE_TYPE_CODE added (1 candidate, 8 local candidate, 2 PAC, 3 party
+# committee, 5 referendum committee, 6 federal or out-of-state PAC, 4 seen on
+# 6 rows), "NULL" written for missing values and dates written m/d/yyyy.
+
+legacy_upper_base:
+  meta: True
+  inherits: base
+  table_name: Transaction
+  read_csv_params:
+    sep: ","
+    encoding: cp1252
+    encoding_errors: replace
+    on_bad_lines: warn
+    header: 0
+    na_values:
+      - "NULL"
+  reported_by: recipient
+  null_values:
+    # ELECTION_YEAR is 0 on PAC reports
+    reported_election_year:
+      - 0
+  column_details:
+    - raw_name: COMMITTEE_CODE
+      type: str
+      standard_name: recipient_id
+
+    - raw_name: COMMITTEE_ID
+      type: str
+      # the digits of COMMITTEE_CODE
+
+    - raw_name: COMMITTEE_TYPE_CODE
+      type: str
+      standard_name: recipient--transactor_type_specific
+
+    - raw_name: COMMITTEE_NAME
+      type: str
+      standard_name: recipient--full_name
+
+    - raw_name: REPORT_YEAR
+      type: Int16
+      standard_name: year
+
+    - raw_name: DATE_RECEIVED
+      type: str
+
+    - raw_name: DATE_ACKNOWLEDGED
+      type: str
+
+    - raw_name: FILING_STATUS
+      type: str
+
+    - raw_name: FILING_TYPE
+      type: str
+
+    - raw_name: ELECTION_YEAR
+      type: Int16
+      standard_name: reported_election_year
+
+    - raw_name: OFFICER_POSITION
+      type: str
+
+    - raw_name: LASTNAME
+      type: str
+      standard_name: recipient--treasurer--member--last_name
+
+    - raw_name: FIRSTNAME
+      type: str
+      standard_name: recipient--treasurer--member--first_name
+
+    - raw_name: MIDDLENAME
+      type: str
+      standard_name: recipient--treasurer--member--middle_name
+
+    - raw_name: SCHED_ID
+      type: str
+      # the schedule letter
+
+    - raw_name: ENTITY_NAME
+      type: str
+      standard_name: donor--full_name
+
+    - raw_name: ENTITY_ADDRESS
+      type: str
+      standard_name: donor--address--line_1
+
+    - raw_name: ENTITY_CITY
+      type: str
+      standard_name: donor--address--city
+
+    - raw_name: ENTITY_STATE
+      type: str
+      standard_name: donor--address--state
+
+    - raw_name: ENTITY_ZIP
+      type: str
+      standard_name: donor--address--zipcode
+
+    - raw_name: ENTITY_OCCUPATION
+      type: str
+      standard_name: donor--employer--role
+
+    - raw_name: ENTITY_PLACE_OF_BUSINESS
+      type: str
+
+    - raw_name: TRANS_TYPE
+      type: str
+      standard_name: transaction_type
+
+    - raw_name: TRANS_DATE
+      type: str
+      standard_name: date
+      # m/d/yyyy, except 2005/ScheduleA_PAC.csv (Excel serial numbers) and
+      # 2011/ScheduleA_PAC.csv ("7-Jan", no year), whose dates become null
+      date_format: "%m/%d/%Y"
+
+    - raw_name: TRANS_AMNT
+      type: str
+      standard_name: amount
+      # "250", "1300.97"; 2 of 37,730 rows in 2011/ScheduleA_PAC.csv are
+      # negative and are kept as written
+      post_load_float: True
+
+    - raw_name: Report_Due_Date
+      type: str
+      # "Apr 15 2011 12:00AM"
+
+    - raw_name: Report_Code
+      type: str
+
+    - raw_name: REPORT_DATE
+      type: str
+
+    - raw_name: REPORT_ENDING_DATE
+      type: str
+
+    - raw_name: Filing_Source_Type
+      type: str
+
+    - raw_name: Amended_Count
+      type: str
+
+
+legacy_pac_contributions_2004_2011:
+  inherits: legacy_upper_base
+  # ScheduleA_PAC.csv 2004-2011: contributions to PACs, party committees,
+  # referendum committees and federal PACs (2005: type 6 112,689 rows, 2
+  # 71,253, 3 5,741, 5 33; no candidate committees in any year)
+  path_pattern: "^(?:200[4-9]|201[01])/ScheduleA_PAC\\.csv$"
+  duplicate_columns:
+    recipient--transactor_type_specific:
+      - recipient--transactor_type
+  enum_mapper:
+    transaction_type:
+      R: contribution
+    recipient--transactor_type_specific:
+      "1": Candidate Committee
+      "8": Candidate Committee
+      "2": Political Committee
+      "3": Political Party
+      "5": Ballot Committee
+      "6": Political Committee
+      "4": Unknown
+    recipient--transactor_type:
+      "1": Organization
+      "8": Organization
+      "2": Organization
+      "3": Organization
+      "5": Organization
+      "6": Organization
+      "4": Organization
+  column_details:
+    - raw_name: TRANS_AGG_TO_DATE
+      type: str
+
+    - raw_name: ENTITY_EMPLOYER
+      type: str
+      standard_name: donor--employer--organization--full_name
+  column_order:
+    - COMMITTEE_CODE
+    - COMMITTEE_ID
+    - COMMITTEE_TYPE_CODE
+    - COMMITTEE_NAME
+    - REPORT_YEAR
+    - DATE_RECEIVED
+    - DATE_ACKNOWLEDGED
+    - FILING_STATUS
+    - FILING_TYPE
+    - ELECTION_YEAR
+    - OFFICER_POSITION
+    - LASTNAME
+    - FIRSTNAME
+    - MIDDLENAME
+    - SCHED_ID
+    - ENTITY_NAME
+    - ENTITY_ADDRESS
+    - ENTITY_CITY
+    - ENTITY_STATE
+    - ENTITY_ZIP
+    - ENTITY_OCCUPATION
+    - ENTITY_PLACE_OF_BUSINESS
+    - TRANS_TYPE
+    - TRANS_DATE
+    - TRANS_AMNT
+    - TRANS_AGG_TO_DATE
+    - ENTITY_EMPLOYER
+    - Report_Due_Date
+    - Report_Code
+    - REPORT_DATE
+    - REPORT_ENDING_DATE
+    - Filing_Source_Type
+    - Amended_Count
+
+
+legacy_candidate_expenditures_2001_2011:
+  inherits: legacy_upper_base
+  # ScheduleD.csv in 2001 and 2003-2011: candidate committees' expenditures
+  # (2011: type 1 49,177 rows, type 8 14,562). Filed by the paying committee:
+  # the committee is the donor and the payee the recipient; the officer is
+  # the candidate. TRANS_TYPE R rows (977 of 63,739 in 2011) are ordinary
+  # spending and are not reversed; 281 rows in 2005 are A and 57 blank
+  path_pattern: "^(?:2001|200[3-9]|201[01])/ScheduleD\\.csv$"
+  reported_by: donor
+  duplicate_columns:
+    donor--transactor_type_specific:
+      - donor--transactor_type
+  enum_mapper:
+    transaction_type:
+      P: expenditure
+      R: expenditure
+      A: expenditure
+      r: expenditure
+    donor--transactor_type_specific:
+      "1": Candidate Committee
+      "8": Candidate Committee
+      "2": Political Committee
+      "3": Political Party
+      "5": Ballot Committee
+      "6": Political Committee
+      "4": Unknown
+    donor--transactor_type:
+      "1": Organization
+      "8": Organization
+      "2": Organization
+      "3": Organization
+      "5": Organization
+      "6": Organization
+      "4": Organization
+    donor--candidate--member--election_result--election--office_sought:
+      HOD: State Representative
+      SEN: State Senator
+      GOV: Governor
+      LG: Lieutenant Governor
+      XL: Lieutenant Governor
+      AG: Attorney General
+      CA: District Attorney
+      MAYOR: Mayor
+      CC: City Council
+      TC: City Council
+      BOS: Other
+      SB: Other
+      SF: Other
+      TR: Other
+      CR: Other
+      COC: Other
+    donor--party:
+      Virginia Republican Party: Republican
+      Virginia Democratic Party: Democrat
+      Independent: Independent
+      Other: Other
+  column_details:
+    - raw_name: COMMITTEE_CODE
+      type: str
+      standard_name: donor_id
+
+    - raw_name: COMMITTEE_TYPE_CODE
+      type: str
+      standard_name: donor--transactor_type_specific
+
+    - raw_name: COMMITTEE_NAME
+      type: str
+      standard_name: donor--full_name
+
+    - raw_name: LASTNAME
+      type: str
+      standard_name: donor--candidate--member--last_name
+
+    - raw_name: FIRSTNAME
+      type: str
+      standard_name: donor--candidate--member--first_name
+
+    - raw_name: MIDDLENAME
+      type: str
+      standard_name: donor--candidate--member--middle_name
+
+    - raw_name: OFFICE_CODE
+      type: str
+      standard_name: donor--candidate--member--election_result--election--office_sought
+
+    - raw_name: OFFICE_SUB_CODE
+      type: str
+      standard_name: donor--candidate--member--election_result--election--district
+
+    - raw_name: Party_Desc
+      type: str
+      standard_name: donor--party
+
+    - raw_name: ENTITY_NAME
+      type: str
+      standard_name: recipient--full_name
+
+    - raw_name: ENTITY_ADDRESS
+      type: str
+      standard_name: recipient--address--line_1
+
+    - raw_name: ENTITY_CITY
+      type: str
+      standard_name: recipient--address--city
+
+    - raw_name: ENTITY_STATE
+      type: str
+      standard_name: recipient--address--state
+
+    - raw_name: ENTITY_ZIP
+      type: str
+      standard_name: recipient--address--zipcode
+
+    - raw_name: ENTITY_OCCUPATION
+      type: str
+      standard_name: recipient--employer--role
+
+    - raw_name: TRANS_OFFICER
+      type: str
+      # the officer who authorized the payment
+
+    - raw_name: TRANS_ITEM_OR_SERVICE
+      type: str
+      standard_name: description
+
+    - raw_name: Sch_Record_Key
+      type: str
+      # unique per row in 2005 and 2011 ScheduleD.csv but not in 2011
+      # ScheduleD_PAC.csv, so not mapped as source_identifier
+  column_order:
+    - COMMITTEE_CODE
+    - COMMITTEE_ID
+    - COMMITTEE_TYPE_CODE
+    - COMMITTEE_NAME
+    - REPORT_YEAR
+    - DATE_RECEIVED
+    - DATE_ACKNOWLEDGED
+    - FILING_STATUS
+    - FILING_TYPE
+    - ELECTION_YEAR
+    - OFFICER_POSITION
+    - LASTNAME
+    - FIRSTNAME
+    - MIDDLENAME
+    - OFFICE_CODE
+    - OFFICE_SUB_CODE
+    - Party_Desc
+    - SCHED_ID
+    - ENTITY_NAME
+    - ENTITY_ADDRESS
+    - ENTITY_CITY
+    - ENTITY_STATE
+    - ENTITY_ZIP
+    - ENTITY_OCCUPATION
+    - ENTITY_PLACE_OF_BUSINESS
+    - TRANS_TYPE
+    - TRANS_DATE
+    - TRANS_AMNT
+    - TRANS_OFFICER
+    - TRANS_ITEM_OR_SERVICE
+    - Sch_Record_Key
+    - Report_Due_Date
+    - Report_Code
+    - REPORT_DATE
+    - REPORT_ENDING_DATE
+    - Filing_Source_Type
+    - Amended_Count
+
+
+legacy_pac_expenditures_2004_2011:
+  inherits: legacy_candidate_expenditures_2001_2011
+  # ScheduleD_PAC.csv in 2004-2007, 2009 and 2011: PACs' expenditures; the
+  # candidate's office and party columns are absent and the officer is the
+  # treasurer
+  path_pattern: "^(?:200[4-7]|2009|2011)/ScheduleD_PAC\\.csv$"
+  enum_mapper:
+    transaction_type:
+      P: expenditure
+      R: expenditure
+      A: expenditure
+      r: expenditure
+    donor--transactor_type_specific:
+      "1": Candidate Committee
+      "8": Candidate Committee
+      "2": Political Committee
+      "3": Political Party
+      "5": Ballot Committee
+      "6": Political Committee
+      "4": Unknown
+    donor--transactor_type:
+      "1": Organization
+      "8": Organization
+      "2": Organization
+      "3": Organization
+      "5": Organization
+      "6": Organization
+      "4": Organization
+  column_details:
+    - raw_name: LASTNAME
+      type: str
+      standard_name: donor--treasurer--member--last_name
+
+    - raw_name: FIRSTNAME
+      type: str
+      standard_name: donor--treasurer--member--first_name
+
+    - raw_name: MIDDLENAME
+      type: str
+      standard_name: donor--treasurer--member--middle_name
+  column_order:
+    - COMMITTEE_CODE
+    - COMMITTEE_ID
+    - COMMITTEE_TYPE_CODE
+    - COMMITTEE_NAME
+    - REPORT_YEAR
+    - DATE_RECEIVED
+    - DATE_ACKNOWLEDGED
+    - FILING_STATUS
+    - FILING_TYPE
+    - ELECTION_YEAR
+    - OFFICER_POSITION
+    - LASTNAME
+    - FIRSTNAME
+    - MIDDLENAME
+    - SCHED_ID
+    - ENTITY_NAME
+    - ENTITY_ADDRESS
+    - ENTITY_CITY
+    - ENTITY_STATE
+    - ENTITY_ZIP
+    - ENTITY_OCCUPATION
+    - ENTITY_PLACE_OF_BUSINESS
+    - TRANS_TYPE
+    - TRANS_DATE
+    - TRANS_AMNT
+    - TRANS_OFFICER
+    - TRANS_ITEM_OR_SERVICE
+    - Sch_Record_Key
+    - Report_Due_Date
+    - Report_Code
+    - REPORT_DATE
+    - REPORT_ENDING_DATE
+    - Filing_Source_Type
+    - Amended_Count
