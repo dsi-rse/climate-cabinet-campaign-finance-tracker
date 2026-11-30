@@ -1,38 +1,53 @@
 # Montana: the COPP's Campaign Electronic Reporting System (CERS),
 # https://cers-ext.mt.gov/CampaignTracker/. There is no bulk file; the
 # collector (utils.collect.finance.montana) runs the public contribution and
-# expenditure searches for each election year and writes the JSON line items
-# the result grid pages through as one CSV per year and filer side:
-#   <year>/candidate_contributions.csv   Schedule A, filed by candidates
-#   <year>/committee_contributions.csv   Schedule A, filed by committees
-#   <year>/candidate_expenditures.csv    Schedule B, filed by candidates
-#   <year>/committee_expenditures.csv    Schedule B, filed by committees
+# expenditure searches and writes the JSON line items the result grids page
+# through as one CSV per year and filer side:
+#   <election year>/candidate_contributions.csv   Schedule A, filed by candidates
+#   <election year>/candidate_expenditures.csv    Schedule B, filed by candidates
+#   <date year>/committee_contributions.csv       Schedule A, filed by committees
+#   <date year>/committee_expenditures.csv        Schedule B, filed by committees
+# A candidate search is scoped to an election cycle (680 of the 685 rows of
+# 2013's candidate contributions are dated 2013), so its folder is the
+# election year searched. CERS gives a committee's whole history whatever
+# year is searched (the 98 committees listed for 2013 returned 112,044
+# contributions dated 2010-2026), so the collector files each committee row
+# under the year of its own date, and under undated/ when it has none.
 # The columns are the JSON fields, flattened, in the order FIELDS lists them
 # in the collector; the header check pins that order.
 #
-# Observations from the 2024 files (collected 2026-11-30):
+# Observations from the 2013 files (142,304 rows, collected 2026-11-30) and
+# a 2024 sample:
 # - Who filed: a contribution file is the receiving candidate's or
 #   committee's report (recipient); an expenditure file is the payer's
 #   (donor). The "entity" columns are the other party in both.
-# - Date: datePaidStr is the transaction's date (MM/DD/YYYY). The record also
-#   carries transDateStr, which is blank on contributions, so it isn't kept.
-#   electionYear is the cycle the filer registered for, not the year of the
-#   transaction: the 2024 files run from 2023 into 2025.
+# - Date: datePaidStr is the transaction's date (MM/DD/YYYY; none blank in
+#   2013). The record also carries transDateStr, which is blank on
+#   contributions, so it isn't kept. electionYear is the cycle the filer
+#   registered for, not the year of the transaction: the 2024 candidate
+#   files run from 2023 into 2025, and committee rows carry the committee's
+#   registration year from the committee list (2000 for continuing
+#   committees, nulled below).
 # - Amount: totalAmt = cashAmt + inKindAmt. The two parts aren't separate
 #   transactions and the config can't choose transaction_type by which part
 #   is non-zero, so in-kind contributions carry the same type as cash ones
 #   (issue #178).
-# - Row ids: transId is CERS's line item id and is unique per file (checked
-#   for the 2024 files; the counts are in the PR), so it is the
+# - Row ids: transId is CERS's line item id. The collector writes each once
+#   (CERS's paging repeated 15 of 112,044 rows across page boundaries; the
+#   repeats are skipped), so it is unique per file and is the
 #   source_identifier. origTransId and previousTransactionInd ('Y') mark a
-#   row that carries an earlier report's line forward (re-reported debt or
-#   loan balances); they are kept as columns and not filtered.
+#   row that carries an earlier report's line forward; neither is set in the
+#   2013 files, and they are kept as columns and not filtered.
 # - Amendments: CERS keeps one current version of each report; the search
 #   returns line items of current reports only (an amended report replaces
 #   the original in CERS, and the result grid has no superseded marker), so
 #   nothing is dropped here.
 # - Direction: refundInd = 'Y' on a Schedule A row is a contribution the
-#   filer returned, so it is reversed (money paid by the filer).
+#   filer returned, so it is reversed (money paid by the filer). No 2013 row
+#   has it; the fixture has one. Amounts are never negative in 2013.
+# - Schedules: the contribution search also returns Schedule C rows
+#   ("Debts and Loans Not Yet Paid", 51 of 112,044 committee rows): credit
+#   a vendor extended to the filer, typed loan with the vendor as donor.
 # - Ids: candidateId, committeeId and the entity's entId are three separate
 #   id spaces in CERS. The pipeline hashes a state's raw ids per table, so
 #   two spaces that share a number would merge two different transactors;
