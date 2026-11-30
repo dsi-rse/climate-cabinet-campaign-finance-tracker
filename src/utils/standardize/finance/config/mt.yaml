@@ -1,0 +1,609 @@
+# Montana: the COPP's Campaign Electronic Reporting System (CERS),
+# https://cers-ext.mt.gov/CampaignTracker/. There is no bulk file; the
+# collector (utils.collect.finance.montana) runs the public contribution and
+# expenditure searches for each election year and writes the JSON line items
+# the result grid pages through as one CSV per year and filer side:
+#   <year>/candidate_contributions.csv   Schedule A, filed by candidates
+#   <year>/committee_contributions.csv   Schedule A, filed by committees
+#   <year>/candidate_expenditures.csv    Schedule B, filed by candidates
+#   <year>/committee_expenditures.csv    Schedule B, filed by committees
+# The columns are the JSON fields, flattened, in the order FIELDS lists them
+# in the collector; the header check pins that order.
+#
+# Observations from the 2024 files (collected 2026-11-30):
+# - Who filed: a contribution file is the receiving candidate's or
+#   committee's report (recipient); an expenditure file is the payer's
+#   (donor). The "entity" columns are the other party in both.
+# - Date: datePaidStr is the transaction's date (MM/DD/YYYY). The record also
+#   carries transDateStr, which is blank on contributions, so it isn't kept.
+#   electionYear is the cycle the filer registered for, not the year of the
+#   transaction: the 2024 files run from 2023 into 2025.
+# - Amount: totalAmt = cashAmt + inKindAmt. The two parts aren't separate
+#   transactions and the config can't choose transaction_type by which part
+#   is non-zero, so in-kind contributions carry the same type as cash ones
+#   (issue #178).
+# - Row ids: transId is CERS's line item id and is unique per file (checked
+#   for the 2024 files; the counts are in the PR), so it is the
+#   source_identifier. origTransId and previousTransactionInd ('Y') mark a
+#   row that carries an earlier report's line forward (re-reported debt or
+#   loan balances); they are kept as columns and not filtered.
+# - Amendments: CERS keeps one current version of each report; the search
+#   returns line items of current reports only (an amended report replaces
+#   the original in CERS, and the result grid has no superseded marker), so
+#   nothing is dropped here.
+# - Direction: refundInd = 'Y' on a Schedule A row is a contribution the
+#   filer returned, so it is reversed (money paid by the filer).
+# - Ids: candidateId, committeeId and the entity's entId are three separate
+#   id spaces in CERS. The pipeline hashes a state's raw ids per table, so
+#   two spaces that share a number would merge two different transactors;
+#   only the filer's id is mapped (candidateId in candidate files,
+#   committeeId in committee files) and the other party gets no id, which
+#   normalize fills from the row.
+base:
+  meta: True
+  state_code: mt
+  read_csv_params:
+    sep: ","
+    encoding: utf-8
+    header: 0
+  state_code_columns:
+    - reported_state
+  # the year is the election-year folder: 2024/candidate_contributions.csv
+  year_filter_filepath_regex: "^(\\d{4})/"
+  table_name: Transaction
+  column_order:
+    - transId
+    - reportId
+    - transTypeCode
+    - transTypeDescr
+    - scheduleCode
+    - lineItemCompositeCode
+    - lineItemCompositeDescr
+    - lineItemSubTypeDescr
+    - amountTypeCode
+    - amountTypeDescr
+    - cashAmt
+    - inKindAmt
+    - totalAmt
+    - datePaidStr
+    - electionYear
+    - candidateId
+    - candidateName
+    - politicalParty
+    - officeTitle
+    - committeeId
+    - committeeName
+    - committeeType
+    - candidateIssue
+    - entIdFrom
+    - entityTypeCode
+    - entityTypeDescr
+    - entityName
+    - entityLastName
+    - entityFirstName
+    - entityMiddleInitial
+    - entitySalutationDescr
+    - entityFullName
+    - entityCommitteeId
+    - entityCommitteeTypeDescr
+    - entityIsCorporationInd
+    - entityAddrLn1
+    - entityAddrLn2
+    - entityCity
+    - entityState
+    - entityZip5
+    - entityZip4
+    - entityCountryCode
+    - occupationDescr
+    - employerDescr
+    - purposeDescr
+    - descriptionDescr
+    - expenditurePaidCommPlatform
+    - expenditurePaidCommQuantity
+    - expenditurePaidCommSubMatter
+    - fundraiserName
+    - debtType
+    - debtAmt
+    - refundInd
+    - corpFundsInd
+    - electioneeringInd
+    - candidateContrInd
+    - origTransId
+    - previousTransactionInd
+
+  # columns that mean the same in every file; the party-specific ones
+  # (entity, candidate, committee) are mapped in the forms
+  column_details:
+    - raw_name: transId
+      type: str
+      standard_name: source_identifier
+
+    - raw_name: reportId
+      type: str
+      description: The report the line item was filed on.
+
+    - raw_name: transTypeCode
+      type: str
+
+    - raw_name: transTypeDescr
+      type: str
+
+    - raw_name: scheduleCode
+      type: str
+      description: A for contributions, B for expenditures.
+
+    - raw_name: lineItemCompositeCode
+      type: str
+      description: "transTypeCode,form,schedule, e.g. 9,C5,A"
+
+    - raw_name: lineItemCompositeDescr
+      type: str
+      standard_name: transaction_type
+
+    - raw_name: lineItemSubTypeDescr
+      type: str
+
+    - raw_name: amountTypeCode
+      type: str
+      description: PM primary, GN general election.
+
+    - raw_name: amountTypeDescr
+      type: str
+
+    - raw_name: cashAmt
+      type: Float64
+
+    - raw_name: inKindAmt
+      type: Float64
+
+    - raw_name: totalAmt
+      type: Float64
+      standard_name: amount
+
+    - raw_name: datePaidStr
+      type: str
+      standard_name: date
+      date_format: "%m/%d/%Y"
+
+    - raw_name: electionYear
+      type: Int16
+      standard_name: reported_election_year
+
+    - raw_name: candidateId
+      type: str
+
+    - raw_name: candidateName
+      type: str
+
+    - raw_name: politicalParty
+      type: str
+
+    - raw_name: officeTitle
+      type: str
+
+    - raw_name: committeeId
+      type: str
+
+    - raw_name: committeeName
+      type: str
+
+    - raw_name: committeeType
+      type: str
+
+    - raw_name: candidateIssue
+      type: str
+
+    - raw_name: entIdFrom
+      type: str
+
+    - raw_name: entityTypeCode
+      type: str
+
+    - raw_name: entityTypeDescr
+      type: str
+
+    - raw_name: entityName
+      type: str
+
+    - raw_name: entityLastName
+      type: str
+
+    - raw_name: entityFirstName
+      type: str
+
+    - raw_name: entityMiddleInitial
+      type: str
+
+    - raw_name: entitySalutationDescr
+      type: str
+
+    - raw_name: entityFullName
+      type: str
+
+    - raw_name: entityCommitteeId
+      type: str
+
+    - raw_name: entityCommitteeTypeDescr
+      type: str
+
+    - raw_name: entityIsCorporationInd
+      type: str
+
+    - raw_name: entityAddrLn1
+      type: str
+
+    - raw_name: entityAddrLn2
+      type: str
+
+    - raw_name: entityCity
+      type: str
+
+    - raw_name: entityState
+      type: str
+
+    - raw_name: entityZip5
+      type: str
+
+    - raw_name: entityZip4
+      type: str
+
+    - raw_name: entityCountryCode
+      type: str
+
+    - raw_name: occupationDescr
+      type: str
+
+    - raw_name: employerDescr
+      type: str
+
+    - raw_name: purposeDescr
+      type: str
+
+    - raw_name: descriptionDescr
+      type: str
+
+    - raw_name: expenditurePaidCommPlatform
+      type: str
+
+    - raw_name: expenditurePaidCommQuantity
+      type: str
+
+    - raw_name: expenditurePaidCommSubMatter
+      type: str
+
+    - raw_name: fundraiserName
+      type: str
+
+    - raw_name: debtType
+      type: str
+
+    - raw_name: debtAmt
+      type: Float64
+
+    - raw_name: refundInd
+      type: str
+
+    - raw_name: corpFundsInd
+      type: str
+
+    - raw_name: electioneeringInd
+      type: str
+
+    - raw_name: candidateContrInd
+      type: str
+
+    - raw_name: origTransId
+      type: str
+
+    - raw_name: previousTransactionInd
+      type: str
+
+
+# Schedule A: the entity is the contributor (donor); the filer received the
+# money. refundInd = 'Y' rows are contributions the filer paid back, so they
+# are reversed and become the filer's payment (reported_by switches to donor)
+contributions:
+  meta: True
+  inherits: base
+  reported_by: recipient
+  # a child's enum_mapper replaces this one whole, so the leaf forms merge
+  # it back in with the YAML anchor
+  enum_mapper: &contribution_enums
+    transaction_direction:
+      "Y": reverse
+    transaction_type:
+      # lineItemCompositeDescr values in the 2024 files; the full list with
+      # counts is in the PR
+      Individual Contributions: contribution
+      Committee Contributions: contribution
+      Independent Committee Contributions: contribution
+      Political Party Committee Contributions: contribution
+      Incidental Committee Contributions: contribution
+      Loans: loan
+      Candidate Contributions: contribution
+      Fundraisers & Misc: other
+      Refunds: refund
+      Interest: other
+    donor--transactor_type: &entity_types
+      # entityTypeCode; codes other than these are committees and businesses
+      ND: Individual # Individual
+      BS: Organization # Business
+      IC: Organization # Independent Committee
+      PP: Organization # Political Party Committee
+      BI: Organization # Ballot Issue Committee
+      IN: Organization # Incidental Committee
+      CA: Individual # Candidate
+      CO: Organization # Corporation
+      UN: Organization # Union
+      OT: Organization # Other
+  column_details:
+    - raw_name: refundInd
+      type: str
+      standard_name: transaction_direction
+
+    - raw_name: entityTypeCode
+      type: str
+      standard_name: donor--transactor_type
+
+    - raw_name: entityName
+      type: str
+      standard_name: donor--organization_name
+
+    - raw_name: entityFullName
+      type: str
+      standard_name: donor--full_name
+
+    - raw_name: entityLastName
+      type: str
+      standard_name: donor--last_name
+
+    - raw_name: entityFirstName
+      type: str
+      standard_name: donor--first_name
+
+    - raw_name: entityMiddleInitial
+      type: str
+      standard_name: donor--middle_name
+
+    - raw_name: entitySalutationDescr
+      type: str
+      standard_name: donor--name_prefix
+
+    - raw_name: entityAddrLn1
+      type: str
+      standard_name: donor--address--line_1
+
+    - raw_name: entityAddrLn2
+      type: str
+      standard_name: donor--address--line_2
+
+    - raw_name: entityCity
+      type: str
+      standard_name: donor--address--city
+
+    - raw_name: entityState
+      type: str
+      standard_name: donor--address--state
+
+    - raw_name: entityZip5
+      type: str
+      standard_name: donor--address--zipcode
+
+    - raw_name: entityCountryCode
+      type: str
+      standard_name: donor--address--country
+
+    - raw_name: occupationDescr
+      type: str
+      standard_name: donor--employer--role
+
+    - raw_name: employerDescr
+      type: str
+      standard_name: donor--employer--organization--full_name
+
+    - raw_name: descriptionDescr
+      type: str
+      standard_name: description
+
+
+candidate_contributions:
+  inherits: contributions
+  path_pattern: "^\\d{4}/candidate_contributions\\.csv$"
+  # the filer is a candidate, an individual: the config has no constant
+  # columns, so the party (every row has one) is copied and each of its
+  # values mapped to the type
+  duplicate_columns:
+    recipient--party:
+      - recipient--transactor_type
+      - recipient--transactor_type_specific
+  enum_mapper:
+    <<: *contribution_enums
+    recipient--party: &parties
+      Democratic: Democrat
+      Republican: Republican
+      Libertarian: Libertarian
+      Independent: Independent
+      Green: Green
+      Constitution: Constitution
+      Reform: Reform
+      Non-Partisan: Other
+      Natural Law: Other
+      Unknown: Other
+    recipient--transactor_type: &candidate_is_individual
+      Democratic: Individual
+      Republican: Individual
+      Libertarian: Individual
+      Independent: Individual
+      Green: Individual
+      Constitution: Individual
+      Reform: Individual
+      Non-Partisan: Individual
+      Natural Law: Individual
+      Unknown: Individual
+    recipient--transactor_type_specific: &candidate_is_candidate
+      Democratic: Candidate
+      Republican: Candidate
+      Libertarian: Candidate
+      Independent: Candidate
+      Green: Candidate
+      Constitution: Candidate
+      Reform: Candidate
+      Non-Partisan: Candidate
+      Natural Law: Candidate
+      Unknown: Candidate
+  column_details:
+    - raw_name: candidateId
+      type: str
+      standard_name: recipient_id
+
+    - raw_name: candidateName
+      type: str
+      standard_name: recipient--full_name
+
+    - raw_name: politicalParty
+      type: str
+      standard_name: recipient--party
+
+
+committee_contributions:
+  inherits: contributions
+  path_pattern: "^\\d{4}/committee_contributions\\.csv$"
+  enum_mapper:
+    <<: *contribution_enums
+    recipient--transactor_type_specific: &committee_types
+      Independent: Political Committee
+      Political Party: Political Party
+      Ballot Issue: Ballot Committee
+      Incidental: Committee
+      Joint Fundraising Committee: Committee
+      Federal Action: Political Committee
+      Federal Party: Political Party
+  column_details:
+    - raw_name: committeeId
+      type: str
+      standard_name: recipient_id
+
+    - raw_name: committeeName
+      type: str
+      standard_name: recipient--organization_name
+
+    - raw_name: committeeType
+      type: str
+      standard_name: recipient--transactor_type_specific
+
+
+# Schedule B: the entity is the payee (recipient); the filer paid
+expenditures:
+  meta: True
+  inherits: base
+  reported_by: donor
+  enum_mapper: &expenditure_enums
+    transaction_type:
+      All Other Expenditures: expenditure
+      Independent Expenditures: independent_expenditure
+      Debts and Loans: loan_payment
+      Petty Cash: expenditure
+      Refunds: refund
+    recipient--transactor_type: *entity_types
+  column_details:
+    - raw_name: entityTypeCode
+      type: str
+      standard_name: recipient--transactor_type
+
+    - raw_name: entityName
+      type: str
+      standard_name: recipient--organization_name
+
+    - raw_name: entityFullName
+      type: str
+      standard_name: recipient--full_name
+
+    - raw_name: entityLastName
+      type: str
+      standard_name: recipient--last_name
+
+    - raw_name: entityFirstName
+      type: str
+      standard_name: recipient--first_name
+
+    - raw_name: entityMiddleInitial
+      type: str
+      standard_name: recipient--middle_name
+
+    - raw_name: entitySalutationDescr
+      type: str
+      standard_name: recipient--name_prefix
+
+    - raw_name: entityAddrLn1
+      type: str
+      standard_name: recipient--address--line_1
+
+    - raw_name: entityAddrLn2
+      type: str
+      standard_name: recipient--address--line_2
+
+    - raw_name: entityCity
+      type: str
+      standard_name: recipient--address--city
+
+    - raw_name: entityState
+      type: str
+      standard_name: recipient--address--state
+
+    - raw_name: entityZip5
+      type: str
+      standard_name: recipient--address--zipcode
+
+    - raw_name: entityCountryCode
+      type: str
+      standard_name: recipient--address--country
+
+    - raw_name: purposeDescr
+      type: str
+      standard_name: description
+
+
+candidate_expenditures:
+  inherits: expenditures
+  path_pattern: "^\\d{4}/candidate_expenditures\\.csv$"
+  duplicate_columns:
+    donor--party:
+      - donor--transactor_type
+      - donor--transactor_type_specific
+  enum_mapper:
+    <<: *expenditure_enums
+    donor--party: *parties
+    donor--transactor_type: *candidate_is_individual
+    donor--transactor_type_specific: *candidate_is_candidate
+  column_details:
+    - raw_name: candidateId
+      type: str
+      standard_name: donor_id
+
+    - raw_name: candidateName
+      type: str
+      standard_name: donor--full_name
+
+    - raw_name: politicalParty
+      type: str
+      standard_name: donor--party
+
+
+committee_expenditures:
+  inherits: expenditures
+  path_pattern: "^\\d{4}/committee_expenditures\\.csv$"
+  enum_mapper:
+    <<: *expenditure_enums
+    donor--transactor_type_specific: *committee_types
+  column_details:
+    - raw_name: committeeId
+      type: str
+      standard_name: donor_id
+
+    - raw_name: committeeName
+      type: str
+      standard_name: donor--organization_name
+
+    - raw_name: committeeType
+      type: str
+      standard_name: donor--transactor_type_specific
