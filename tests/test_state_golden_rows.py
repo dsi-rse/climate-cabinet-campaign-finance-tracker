@@ -77,6 +77,9 @@ def assert_row(row: pd.Series, expected: dict) -> None:
         ("mn", "contributions", "recipient"),
         ("mn", "expenditures", "donor"),
         ("mn", "independent_expenditures", "donor"),
+        ("ga", "investments", "donor"),
+        ("ga", "legacy_contributions", "recipient"),
+        ("ga", "legacy_expenditures", "donor"),
     ],
 )
 def test_reported_by_is_the_party_that_filed(state, form, expected):
@@ -472,4 +475,265 @@ def test_mn_independent_expenditure_names_spender_and_target():
             "recipient--address--state": "IA",
             "date": "2026-09-20",
         },
+    )
+
+
+# ---- Georgia ----
+
+
+@pytest.fixture(scope="module")
+def ga_contributions():
+    return standardize("ga", "contributions")
+
+
+@pytest.fixture(scope="module")
+def ga_expenditures():
+    return standardize("ga", "expenditures")
+
+
+def test_ga_contribution_is_paid_to_the_filing_committee(ga_contributions):
+    row = only_row(ga_contributions, "amount", 1000.0)
+    assert_row(
+        row,
+        {
+            "source_identifier": "700001",
+            "donor--first_name": "Alex",
+            "donor--last_name": "Donor",
+            "donor--transactor_type": "Individual",
+            "donor--transactor_type_specific": "Individual",
+            "donor--address--city": "Atlanta",
+            # written ="30303"
+            "donor--address--zipcode": "30303",
+            "donor--employer--role": "Teacher",
+            "recipient_id": "900001",
+            "recipient--full_name": "Friends of Testperson, Inc.",
+            "recipient--transactor_type_specific": "Candidate Committee",
+            "date": "2026-01-02",
+            "transaction_type": "contribution",
+            "reported_election_year": "2026",
+            "reported_by": "recipient",
+        },
+    )
+
+
+def test_ga_organization_contributor_name_is_in_last_name(ga_contributions):
+    row = only_row(ga_contributions, "amount", 2500.0)
+    assert_row(
+        row,
+        {
+            "donor--last_name": "Example Industry PAC",
+            "donor--first_name": None,
+            "donor--transactor_type": "Organization",
+            "donor--transactor_type_specific": "Corporation",
+        },
+    )
+
+
+def test_ga_returned_contribution_is_paid_by_the_committee(ga_contributions):
+    # written ($275.00) under Transaction Type "Return Contribution"
+    row = only_row(ga_contributions, "amount", 275.0)
+    assert_row(
+        row,
+        {
+            "donor_id": "900001",
+            "donor--full_name": "Friends of Testperson, Inc.",
+            "recipient_id": None,
+            "recipient--first_name": "Casey",
+            "recipient--last_name": "Donor",
+            # written =""
+            "recipient--address--zipcode": None,
+            "date": "2026-01-04",
+            "transaction_type": "refund",
+            "reported_by": "donor",
+        },
+    )
+
+
+def test_ga_amounts_are_non_negative_and_direction_column_is_dropped(
+    ga_contributions, ga_expenditures
+):
+    for table in (ga_contributions, ga_expenditures):
+        assert table["amount"].notna().all()
+        assert (table["amount"] >= 0).all()
+        assert "transaction_direction" not in table.columns
+
+
+def test_ga_expenditure_is_paid_by_the_filing_committee(ga_expenditures):
+    row = only_row(ga_expenditures, "amount", 250.0)
+    assert_row(
+        row,
+        {
+            "source_identifier": "800001",
+            "donor_id": "900001",
+            "donor--full_name": "Friends of Testperson, Inc.",
+            "donor--transactor_type_specific": "Candidate Committee",
+            "recipient--last_name": "Example Print Shop",
+            "recipient--transactor_type": "Organization",
+            "recipient--address--city": "Athens",
+            "recipient--address--zipcode": "30601",
+            "date": "2026-01-09",
+            "transaction_type": "expense",
+            "description": "Yard signs",
+            "reported_by": "donor",
+        },
+    )
+
+
+def test_ga_independent_expenditure_names_spender_target_and_stance(ga_expenditures):
+    row = only_row(ga_expenditures, "amount", 5000.0)
+    assert_row(
+        row,
+        {
+            "donor_id": "900002",
+            "donor--full_name": "Example Action Fund",
+            "donor--transactor_type_specific": "Committee",
+            "recipient--last_name": "Example Mailhouse",
+            "recipient--address--state": "IA",
+            "affected_party--full_name": "Sam Sample",
+            "affected_party--election_result--election--office_sought": "State Senator",
+            "influence_type": "negative",
+            "date": "2026-01-10",
+            "transaction_type": "independent_expenditure",
+        },
+    )
+
+
+def test_ga_returned_expenditure_is_paid_to_the_committee(ga_expenditures):
+    # written ($42.50) under Transaction Type "Return Expenditure"
+    row = only_row(ga_expenditures, "amount", 42.5)
+    assert_row(
+        row,
+        {
+            "donor_id": None,
+            "donor--last_name": "Example Sign Company",
+            "donor--address--city": "Tucson",
+            "recipient_id": "900001",
+            "recipient--full_name": "Friends of Testperson, Inc.",
+            "date": "2026-01-11",
+            "transaction_type": "refund",
+            "reported_by": "recipient",
+        },
+    )
+
+
+def test_ga_investment_is_money_the_committee_placed():
+    row = only_row(standardize("ga", "investments"), "amount", 50000.0)
+    assert_row(
+        row,
+        {
+            "source_identifier": "600001",
+            "donor_id": "900001",
+            "donor--full_name": "Friends of Testperson, Inc.",
+            "recipient--last_name": "Example Bank",
+            "recipient--transactor_type": "Organization",
+            "recipient--address--zipcode": "31909",
+            "date": "2025-10-01",
+            "transaction_type": "other",
+            "description": "Certificate of Deposit",
+        },
+    )
+
+
+@pytest.fixture(scope="module")
+def ga_legacy_contributions():
+    return standardize("ga", "legacy_contributions")
+
+
+def test_ga_legacy_cash_contribution_is_paid_to_the_candidate_committee(
+    ga_legacy_contributions,
+):
+    row = only_row(ga_legacy_contributions, "amount-1", 500.0)
+    assert_row(
+        row,
+        {
+            "donor--last_name": "Testperson",
+            "donor--first_name": "Jane",
+            "donor--address--city": "Norcross",
+            "donor--employer--role": "Retired",
+            "recipient_id": "C2019000990",
+            "recipient--full_name": "Sam Sample for State House, Inc.",
+            # from the C in the filer id
+            "recipient--transactor_type_specific": "Candidate Committee",
+            "recipient--candidate--member--first_name": "Sam",
+            "recipient--candidate--member--last_name": "Sample",
+            # 1/2/2020 12:00:00 AM
+            "date": "2020-01-02",
+            "transaction_type": "contribution",
+            "reported_election_year": "2020",
+            # the unused in-kind slot, written 0.0000
+            "amount-2": None,
+        },
+    )
+
+
+def test_ga_legacy_in_kind_contribution_uses_the_second_amount(
+    ga_legacy_contributions,
+):
+    row = only_row(ga_legacy_contributions, "amount-2", 125.5)
+    assert_row(
+        row,
+        {
+            "amount-1": None,
+            "donor--last_name": "Example Print Shop",
+            "transaction_type": "in_kind_contribution",
+            "description": "Yard signs",
+            "date": "2020-01-05",
+        },
+    )
+
+
+def test_ga_legacy_non_candidate_filer_is_a_committee(ga_legacy_contributions):
+    row = only_row(ga_legacy_contributions, "amount-1", 250.0)
+    assert_row(
+        row,
+        {
+            "recipient_id": "NC2018000098",
+            "recipient--transactor_type_specific": "Committee",
+            "recipient--candidate--member--last_name": None,
+            "date": "2020-09-18",
+        },
+    )
+
+
+def test_ga_legacy_expenditure_is_paid_by_the_filing_committee():
+    table = standardize("ga", "legacy_expenditures")
+    row = only_row(table, "amount-1", 200.0)
+    assert_row(
+        row,
+        {
+            "donor_id": "C2019000990",
+            "donor--full_name": "Sam Sample for State House, Inc.",
+            "donor--transactor_type_specific": "Candidate Committee",
+            "donor--candidate--member--last_name": "Sample",
+            "recipient--last_name": "Example Mailhouse",
+            "recipient--address--state": "IA",
+            "date": "2020-01-08",
+            "transaction_type": "expense",
+            "description": "Mailers",
+            "amount-2": None,
+        },
+    )
+    in_kind = only_row(table, "amount-2", 75.0)
+    assert_row(
+        in_kind,
+        {"amount-1": None, "transaction_type": "in_kind_contribution"},
+    )
+
+
+def test_ga_legacy_end_recipient_rows_are_dropped(tmp_path):
+    """End Recipient rows itemize a credit card or reimbursement row's money"""
+    generator = load_fixture_generator("make_ga_fixtures")
+    generator.write(
+        tmp_path / "2020" / "legacy_expenditures.csv",
+        generator.LEGACY_EXPENDITURES,
+        [*generator.LEGACY_EXPENDITURE_ROWS, generator.LEGACY_END_RECIPIENT_ROW],
+        encoding="utf-8",
+    )
+    table = standardize("ga", "legacy_expenditures", state_data_directory=tmp_path)
+    assert len(table) == len(generator.LEGACY_EXPENDITURE_ROWS)
+    assert "Example Newspaper" not in set(table["recipient--last_name"])
+    # the parent credit card payment is kept
+    assert_row(
+        only_row(table, "amount-1", 54.49),
+        {"donor_id": "NC2009000118", "recipient--last_name": "Example Card Services"},
     )

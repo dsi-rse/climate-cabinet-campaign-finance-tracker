@@ -1,0 +1,4 @@
+FilerID,Key,Ref,Type,LastName,FirstName,Address,City,State,Zip,Occupation_or_Employer,Date,Purpose,Paid,Other,Election,Election_Year,Candidate_FirstName,Candidate_MiddleName,Candidate_LastName,Candidate_Suffix,Committee_Name
+C2019000990,12,12,Expenditure,Example Mailhouse,,20 Post Rd,Des Moines,IA,50309,,1/8/2020 12:00:00 AM,Mailers,200.0000,0.0000,Primary,2020,Sam,Q,Sample,,"Sam Sample for State House, Inc."
+NC2009000118,13,13,Credit Card,Example Card Services,,PO Box 1,Wilmington,DE,19850,,1/20/2020 12:00:00 AM,Card payment,54.4900,0.0000,,,,,,,Example Leadership Fund
+C2019000990,14,14,In-Kind,Example Caterer,,5 Food Ct,Macon,GA,31201,,1/21/2020 12:00:00 AM,Volunteer lunch,0.0000,75.0000,Primary,2020,Sam,Q,Sample,,"Sam Sample for State House, Inc."

@@ -1,0 +1,1266 @@
+# Georgia: the "Data Download" files of the Georgia Government Transparency and
+# Campaign Finance Commission's PeachFile system (https://peachfile.ethics.ga.gov,
+# in use from 2026; see utils.collect.finance.georgia for how they are fetched
+# and what the older systems offer). One CSV per filing year and type:
+# contributions (TCON), expenditures (TEXP) and investments (TINVT). Column
+# meanings come from the commission's data key PDFs, which the collector saves
+# next to the files (<year>/*_data_key.pdf).
+#
+# Observations behind the mappings (2026-11-30 download; the 2026 files are a
+# year in progress, the 2025 files hold only what was filed through PeachFile
+# for 2025 reports):
+# - Rows: contributions 595,296 (2026) and 32,635 (2025); expenditures 99,708
+#   and 9,078; investments 60 and 1. The "filing year" is the year of the report
+#   the row was filed on, so a file reaches back into the previous year: 18% of
+#   the 2026 expenditure rows are dated 2025 (the Jan 31 report covers the
+#   second half of the prior year). Row-level year filtering is not possible
+#   because there is no year column, only the MM/DD/YYYY Transaction Date.
+# - Every row is the filing committee's own report: the filer is the recipient
+#   in the contribution file and the payer in the expenditure and investment
+#   files. "Transaction Date" is the date of the contribution or payment;
+#   "Report Filed Date" and "Timed Report Filed Date" are filing dates.
+# - Amended: Y (207 of 595,282 contribution rows, 338 of 99,609 expenditure
+#   rows in 2026) marks a record whose report was later amended. The file holds
+#   one version per Transaction Id: no id appears with both Y and N, and only 8
+#   of the 207 Y contribution rows match an N row on filer, date, amount and
+#   name. So nothing is filtered on it.
+# - Transaction Id is the system's id and is unique per transaction. It repeats
+#   in two known cases, both the same transaction listed more than once rather
+#   than two transactions: (1) in the contribution file, 1,189 of the 1,191
+#   "Loan Received" rows come in identical pairs (the export joins the loan to
+#   both of the filer's names, committee and candidate), so loan totals from
+#   this file are doubled; (2) in the expenditure file, Credit Card,
+#   Reimbursement and Third Party expenditures have one parent row carrying the
+#   amount and payee, plus one child row per end recipient (10,826 child rows
+#   in 2026) with the same id, a blank Transaction Amount and the end
+#   recipient's name and amount. The amounts therefore sum correctly over all
+#   rows; the child rows have no amount of their own and normalize drops them
+#   because amount is required. Ids do not repeat across the two files or
+#   across the 2025 and 2026 files, so they are mapped to source_identifier.
+# - Direction is signalled by Transaction Type: "Return Contribution" (1,251
+#   rows in 2026, every amount in parentheses) and "Loan Payment" (113 rows) are
+#   money the filer paid out and are reversed; "Return Expenditure" (235 rows,
+#   all in parentheses) is money paid back to the filer and is reversed.
+#   Parentheses are the only negative sign used, and only on those types.
+# - Amounts look like $1,234.56 and ($2,000.00); zip codes are written as Excel
+#   formulas, ="30314" (="" when blank); dates are MM/DD/YYYY.
+# - Files are Windows-1252 (section signs, non-breaking spaces) with a few
+#   UTF-8 sequences, read as latin-1 so nothing fails. Records end in CRLF, but
+#   a free-text field that contains a line break is not quoted, so that record
+#   is split in two (5 of 595,296 contribution records and about 30 of 99,708
+#   expenditure records in 2026); a field with a stray double quote can also
+#   push a record over the column count (4 rows in 2026 expenditures). The
+#   over-long rows are skipped by on_bad_lines; the halves of a split record
+#   are read as two short rows, whose values land in coerced_values.csv
+#   (an "Amended" value that is not Y or N, a date in a type column) and whose
+#   missing amount gets them dropped by normalize.
+# - "Unitemized Contribution" rows (334,907 of 595,282 in 2026, $7.65M of
+#   $652M) and the blank-type "Interest Earned" rows have no contributor at all
+#   (one row per small receipt, no name, type or address), so normalize drops
+#   them for want of a donor. Keeping them would need a config feature for a
+#   placeholder counterparty:
+#   https://github.com/dsi-rse/climate-cabinet-campaign-finance-tracker/issues/186
+# - Not expressible in the config, so left unmapped and noted on the column:
+#   in-kind is only in Transaction Sub Type while Transaction Type (which also
+#   signals direction) drives transaction_type; Purpose "Contribution" marks
+#   4,919 expenditures that are gifts to other committees; the end-recipient
+#   child rows above. A per-row choice of counterparty columns and a type from
+#   two columns are asked for in
+#   https://github.com/dsi-rse/climate-cabinet-campaign-finance-tracker/issues/187
+# - Filings from 2022 through 2025 sit in the EFile system, whose download
+#   answered 406 on 2026-11-30, so those years are not collected:
+#   https://github.com/dsi-rse/climate-cabinet-campaign-finance-tracker/issues/188
+
+base:
+  meta: True
+  state_code: ga
+  read_csv_params:
+    sep: ","
+    encoding: latin-1
+    on_bad_lines: warn
+    header: 0
+  state_code_columns:
+    - reported_state
+  # the year is the folder the collector writes: 2026/contributions.csv
+  year_filter_filepath_regex: "^(\\d{4})/"
+
+
+contributions:
+  inherits: base
+  table_name: Transaction
+  path_pattern: "(?i)^\\d{4}/contributions\\.csv$"
+  # the file is the receiving committee's report; reversed rows (returns and
+  # loan payments the committee made) switch to donor
+  reported_by: recipient
+  duplicate_columns:
+    transaction_type:
+      - transaction_direction
+    donor--transactor_type:
+      - donor--transactor_type_specific
+  null_values:
+    # ="" in the file
+    donor--address--zipcode:
+      - ""
+  overloaded_columns:
+    # zip codes are written as Excel formulas: ="30314", ="30328-5343", =""
+    Contributor Address Zip Code:
+      pattern: '^="(?P<contributor_zipcode>[^"]*)"$'
+  enum_mapper:
+    # Transaction Type counts in the 2026 file: Contribution 592,077; Return
+    # Contribution 1,251; Loan Received 1,191; Interest Earned 604; Loan
+    # Payment 113; Loan Forgiven 46
+    transaction_type:
+      Contribution: contribution
+      Return Contribution: refund
+      Loan Received: loan
+      Loan Payment: loan_payment
+      # a loan the lender (the candidate in 44 of 46 rows) will not be repaid
+      # is money the committee keeps; the data key files it with contributions
+      Loan Forgiven: contribution
+      Interest Earned (Non-Investment Account): other
+    # money the committee paid out, listed in its contribution file
+    transaction_direction:
+      Return Contribution: reverse
+      Loan Payment: reverse
+    # Contributor Type counts in the 2026 file: blank 335,536 (unitemized and
+    # interest rows); Individual 226,640; Corporation / Business / Unregistered
+    # Committee 26,365; Non-Candidate Committee 3,277; Candidate / Candidate
+    # Committee 2,010; Self 1,355 (the candidate's own money, nearly all
+    # loans); Lobbyist 64; Financial Institution 30; Spouse / Dependent Child 17
+    donor--transactor_type:
+      Individual: Individual
+      Self: Individual
+      Lobbyist: Individual
+      Spouse / Dependent Child: Individual
+      Corporation / Business / Unregistered Committee: Organization
+      Non-Candidate Committee: Organization
+      Candidate / Candidate Committee: Organization
+      Financial Institution: Organization
+    donor--transactor_type_specific:
+      Individual: Individual
+      Self: Candidate
+      Lobbyist: Lobbyist
+      Spouse / Dependent Child: Individual
+      Corporation / Business / Unregistered Committee: Corporation
+      Non-Candidate Committee: Committee
+      Candidate / Candidate Committee: Candidate Committee
+      Financial Institution: Corporation
+    # Registration Type: Candidate/Candidate Campaign Committee 449,041 rows,
+    # Non-Candidate Committee 146,247 (2026). Registration Subtype refines the
+    # latter (Political Action Committee 129,025; Leadership Committee 10,109;
+    # Political Party Committee 6,184; Independent Committee 539; Individual
+    # Committee / Other (Non-PAC) 386; Constitutional Amendment Committee 4)
+    # and is blank for candidates, so one column cannot carry both
+    recipient--transactor_type_specific:
+      Candidate/Candidate Campaign Committee: Candidate Committee
+      Non-Candidate Committee: Committee
+  column_details:
+    - raw_name: Filing Entity ID
+      type: str
+      standard_name: recipient_id
+
+    # a committee ("Jackson for Governor, Inc.") or, for a candidate filing
+    # without one, the candidate ("Strickland, Robert B."); the filer's
+    # transactor_type is left for clean to infer from the name
+    - raw_name: Filing Entity Name
+      type: str
+      standard_name: recipient--full_name
+
+    # the candidate's committee name; equals Filing Entity Name when present
+    - raw_name: Campaign Committee Name
+      type: str
+
+    - raw_name: Registration Type
+      type: str
+      standard_name: recipient--transactor_type_specific
+
+    - raw_name: Registration Subtype
+      type: str
+
+    - raw_name: Transaction Id
+      type: str
+      standard_name: source_identifier
+
+    - raw_name: Transaction Type
+      type: str
+      standard_name: transaction_type
+
+    # Itemized Contribution 256,074; Unitemized Contribution 334,907; In-Kind
+    # Contribution 2,330; Anonymous Contribution 23; blank 1,960 (loans and
+    # interest). In-kind cannot be expressed while Transaction Type drives
+    # transaction_type
+    - raw_name: Transaction Sub Type
+      type: str
+
+    # the bank that paid interest (Interest Earned rows only); the contributor
+    # columns are blank on those rows
+    - raw_name: Financial Institution Name
+      type: str
+      standard_name: donor--organization_name
+
+    - raw_name: Contributor Type
+      type: str
+      standard_name: donor--transactor_type
+
+    # holds the whole name for organizations (data key: "The full name will
+    # be displayed here if the contributor or lender is a Corporation or a
+    # Non-Candidate Committee")
+    - raw_name: Contributor Last Name
+      type: str
+      standard_name: donor--last_name
+
+    - raw_name: Contributor First Name
+      type: str
+      standard_name: donor--first_name
+
+    - raw_name: Contributor Middle Name
+      type: str
+      standard_name: donor--middle_name
+
+    - raw_name: Contributor Country
+      type: str
+      standard_name: donor--address--country
+
+    - raw_name: Contributor Address Line 1
+      type: str
+      standard_name: donor--address--line_1
+
+    - raw_name: Contributor Address Line 2
+      type: str
+      standard_name: donor--address--line_2
+
+    - raw_name: Contributor Address City
+      type: str
+      standard_name: donor--address--city
+
+    - raw_name: Contributor Address State
+      type: str
+      standard_name: donor--address--state
+
+    # split by overloaded_columns into contributor_zipcode
+    - raw_name: Contributor Address Zip Code
+      type: str
+
+    - raw_name: contributor_zipcode
+      type: str
+      standard_name: donor--address--zipcode
+
+    # loan columns: who guarantees repayment of a loan, not the lender; not
+    # kept (filled on 162 of 32,633 rows in the 2025 file)
+    - raw_name: Fiduciary Relationship
+      type: str
+
+    - raw_name: Fiduciary Relationship Details
+      type: str
+
+    - raw_name: Person Responsible for Loan Repayment Last Name
+      type: str
+
+    - raw_name: Person Responsible for Loan Repayment First Name
+      type: str
+
+    - raw_name: Person Responsible for Loan Repayment Middle Name
+      type: str
+
+    - raw_name: Person Responsible for Loan Repayment Address line 1
+      type: str
+
+    - raw_name: Person Responsible for Loan Repayment Address line 2
+      type: str
+
+    - raw_name: Person Responsible for Loan Repayment City
+      type: str
+
+    - raw_name: Person Responsible for Loan Repayment State
+      type: str
+
+    - raw_name: Person Responsible for Loan Repayment Zip Code
+      type: str
+
+    # the contributor's on contribution rows (99.5% of the file); on loan rows
+    # it describes the person responsible for repayment
+    - raw_name: Contributor/Person Responsible for Loan Occupation
+      type: str
+      standard_name: donor--employer--role
+
+    - raw_name: Contributor/Person Responsible for Loan Employer
+      type: str
+      standard_name: donor--employer--organization--full_name
+
+    # Yes on 3,938 of 595,282 rows (2026): the contribution came through a
+    # regulated entity named in the next column; no schema column for it
+    - raw_name: Regulated Entity
+      type: str
+
+    - raw_name: Regulated Entity Name
+      type: str
+
+    - raw_name: Transaction Date
+      type: str
+      standard_name: date
+      date_format: "%m/%d/%Y"
+
+    # $1,000.00; returned contributions as ($2,000.00), which
+    # transaction_direction already applies
+    - raw_name: Transaction Amount
+      type: str
+      standard_name: amount
+      post_load_float: true
+      absolute_value: true
+
+    # Primary, General, Primary Runoff, Special ...; no schema column
+    - raw_name: Election Type
+      type: str
+
+    # the election the money was raised for; blank on 1,802 of 595,282 rows
+    - raw_name: Election Year
+      type: str
+      standard_name: reported_election_year
+
+    - raw_name: Transaction Description
+      type: str
+      standard_name: description
+
+    - raw_name: Amended
+      type: str
+
+    - raw_name: Timed Report Name
+      type: str
+
+    - raw_name: Timed Report Filed Date
+      type: str
+
+    - raw_name: Disclosure Report Name
+      type: str
+
+    - raw_name: Report Filed Date
+      type: str
+
+  # the file's header, in order (its spacing and capitalization vary between
+  # the three files, which the header check ignores)
+  column_order:
+    - Filing Entity ID
+    - Filing Entity Name
+    - Campaign Committee Name
+    - Registration Type
+    - Registration Subtype
+    - Transaction Id
+    - Transaction Type
+    - Transaction Sub Type
+    - Financial Institution Name
+    - Contributor Type
+    - Contributor Last Name
+    - Contributor First Name
+    - Contributor Middle Name
+    - Contributor Country
+    - Contributor Address Line 1
+    - Contributor Address Line 2
+    - Contributor Address City
+    - Contributor Address State
+    - Contributor Address Zip Code
+    - Fiduciary Relationship
+    - Fiduciary Relationship Details
+    - Person Responsible for Loan Repayment Last Name
+    - Person Responsible for Loan Repayment First Name
+    - Person Responsible for Loan Repayment Middle Name
+    - Person Responsible for Loan Repayment Address line 1
+    - Person Responsible for Loan Repayment Address line 2
+    - Person Responsible for Loan Repayment City
+    - Person Responsible for Loan Repayment State
+    - Person Responsible for Loan Repayment Zip Code
+    - Contributor/Person Responsible for Loan Occupation
+    - Contributor/Person Responsible for Loan Employer
+    - Regulated Entity
+    - Regulated Entity Name
+    - Transaction Date
+    - Transaction Amount
+    - Election Type
+    - Election Year
+    - Transaction Description
+    - Amended
+    - Timed Report Name
+    - Timed Report Filed Date
+    - Disclosure Report Name
+    - Report Filed Date
+
+
+expenditures:
+  inherits: base
+  table_name: Transaction
+  path_pattern: "(?i)^\\d{4}/expenditures\\.csv$"
+  # the file is the paying committee's report; reversed rows (money paid back
+  # to the committee) switch to recipient
+  reported_by: donor
+  duplicate_columns:
+    transaction_type:
+      - transaction_direction
+    recipient--transactor_type:
+      - recipient--transactor_type_specific
+  null_values:
+    recipient--address--zipcode:
+      - ""
+  overloaded_columns:
+    Payee Address Zip Code:
+      pattern: '^="(?P<payee_zipcode>[^"]*)"$'
+  enum_mapper:
+    # 2026 file: Expenditure 95,386; Independent Expenditure 4,037; Return
+    # Expenditure 235
+    transaction_type:
+      Expenditure: expense
+      Independent Expenditure: independent_expenditure
+      Return Expenditure: refund
+    transaction_direction:
+      Return Expenditure: reverse
+    # Payee Type counts (2026): Corporation / Business / Unregistered Committee
+    # 64,697; Individual 13,096; blank 11,381 (unitemized rows, which name no
+    # payee); Candidate / Candidate Committee 9,469; Non-Candidate Committee
+    # 914; Self 123; Spouse / Dependent Child 19
+    recipient--transactor_type:
+      Individual: Individual
+      Self: Individual
+      Spouse / Dependent Child: Individual
+      Lobbyist: Individual
+      Corporation / Business / Unregistered Committee: Organization
+      Non-Candidate Committee: Organization
+      Candidate / Candidate Committee: Organization
+      Financial Institution: Organization
+    recipient--transactor_type_specific:
+      Individual: Individual
+      Self: Candidate
+      Spouse / Dependent Child: Individual
+      Lobbyist: Lobbyist
+      Corporation / Business / Unregistered Committee: Corporation
+      Non-Candidate Committee: Committee
+      Candidate / Candidate Committee: Candidate Committee
+      Financial Institution: Corporation
+    donor--transactor_type_specific:
+      Candidate/Candidate Campaign Committee: Candidate Committee
+      Non-Candidate Committee: Committee
+    # Support 2,356 and Oppose 319 of the 4,037 independent expenditure rows
+    # (2026); the rest leave it blank
+    influence_type:
+      Support: positive
+      Oppose: negative
+    # Candidate Office Sought on independent expenditure rows (2026 counts)
+    affected_party--election_result--election--office_sought:
+      State Representative: State Representative # 1,327
+      State Senator: State Senator # 526
+      Public Service Commissioner: Misc. State # 271
+      Governor: Governor # 188
+      County Commissioner: Other # 121
+      Justice of the Supreme Court: Supreme Court Justice # 60
+      Lieutenant Governor: Lieutenant Governor # 48
+      Attorney General: Attorney General # 38
+      School Board Member: Other # 22
+      Commissioner of Insurance: Misc. State # 17
+      Secretary of State: Secretary of State # 13
+      State School Superintendent: Misc. State # 12
+      Commissioner of Labor: Misc. State # 7
+      Court of Appeals Judge: Judge # 6
+      Commissioner of Agriculture: Misc. State # 6
+      Mayor: Mayor # 6
+      County Commission - Chair: Other # 4
+      State Court Judge: Judge # 1
+      Superior Court Judge: Judge # 1
+  column_details:
+    - raw_name: Filing Entity Id
+      type: str
+      standard_name: donor_id
+
+    - raw_name: Filing Entity Name
+      type: str
+      standard_name: donor--full_name
+
+    - raw_name: Campaign Committee Name
+      type: str
+
+    - raw_name: Registration Type
+      type: str
+      standard_name: donor--transactor_type_specific
+
+    - raw_name: Registration Sub-Type
+      type: str
+
+    - raw_name: Transaction ID
+      type: str
+      standard_name: source_identifier
+
+    - raw_name: Transaction Type
+      type: str
+      standard_name: transaction_type
+
+    # Itemized Expenditure 69,847; Unitemized Expenditure 11,340; Reimbursement
+    # 6,654; Credit Card 6,305; In-Kind Expenditure 1,285; Third Party 190;
+    # blank 4,077 (independent expenditures). In-kind cannot be expressed while
+    # Transaction Type drives transaction_type
+    - raw_name: Transaction Sub Type
+      type: str
+
+    # a category: Other 31,719; blank 26,812; Travel, Lodging, Meals 7,891;
+    # ... Contribution 4,993 (a gift to another committee, 3,358 of them to a
+    # candidate committee); Independent Expenditure Supporting or Opposing
+    # Others 1,727; Returned Contributions 286; Loan 69. The free-text
+    # Transaction Description is kept as description instead
+    - raw_name: Purpose
+      type: str
+
+    - raw_name: Number of Unitemized Transactions
+      type: str
+
+    - raw_name: Payee Type
+      type: str
+      standard_name: recipient--transactor_type
+
+    # holds the whole name for organizations
+    - raw_name: Payee Last Name
+      type: str
+      standard_name: recipient--last_name
+
+    - raw_name: Payee First Name
+      type: str
+      standard_name: recipient--first_name
+
+    - raw_name: Payee Middle Name
+      type: str
+      standard_name: recipient--middle_name
+
+    - raw_name: Payee Country
+      type: str
+      standard_name: recipient--address--country
+
+    - raw_name: Payee Address Line 1
+      type: str
+      standard_name: recipient--address--line_1
+
+    - raw_name: Payee Address Line 2
+      type: str
+      standard_name: recipient--address--line_2
+
+    - raw_name: Payee Address City
+      type: str
+      standard_name: recipient--address--city
+
+    - raw_name: Payee Address State
+      type: str
+      standard_name: recipient--address--state
+
+    - raw_name: Payee Address Zip Code
+      type: str
+
+    - raw_name: payee_zipcode
+      type: str
+      standard_name: recipient--address--zipcode
+
+    - raw_name: Payee Occupation
+      type: str
+      standard_name: recipient--employer--role
+
+    - raw_name: Payee Employer
+      type: str
+      standard_name: recipient--employer--organization--full_name
+
+    - raw_name: Credit Card Holder
+      type: str
+
+    # end-recipient columns are filled only on the child rows of Credit Card,
+    # Reimbursement and Third Party expenditures (see the header comment); a
+    # child row's payee is the card or person reimbursed, its end recipient
+    # the vendor, which the config cannot express, so they are not kept
+    - raw_name: End Recipient Id
+      type: str
+
+    - raw_name: End Recipient Type
+      type: str
+
+    - raw_name: End Recipient Last Name
+      type: str
+
+    - raw_name: End Recipient First Name
+      type: str
+
+    - raw_name: End Recipient Middle Name
+      type: str
+
+    - raw_name: End Recipient Country
+      type: str
+
+    - raw_name: End Recipient Address 1
+      type: str
+
+    - raw_name: End Recipient Address 2
+      type: str
+
+    - raw_name: End Recipient City
+      type: str
+
+    - raw_name: End Recipient State
+      type: str
+
+    - raw_name: End Recipient Zip Code
+      type: str
+
+    - raw_name: End Recipient Occupation
+      type: str
+
+    - raw_name: End Recipient Transaction Amount
+      type: str
+
+    - raw_name: End Recipient Transaction Description
+      type: str
+
+    # Candidate on 2,674 independent expenditure rows, Ballot Question on 1
+    - raw_name: Candidate/Ballot Question/Constitutional Amendment
+      type: str
+
+    - raw_name: Candidate/Measure Mentioned in the Independent Expenditure
+      type: str
+      standard_name: affected_party--full_name
+
+    - raw_name: Candidate Office Sought
+      type: str
+      standard_name: affected_party--election_result--election--office_sought
+
+    - raw_name: Stance
+      type: str
+      standard_name: influence_type
+
+    - raw_name: Transaction Date
+      type: str
+      standard_name: date
+      date_format: "%m/%d/%Y"
+
+    # $17.00; returned expenditures as ($150.00), which transaction_direction
+    # already applies; blank on end-recipient child rows
+    - raw_name: Transaction Amount
+      type: str
+      standard_name: amount
+      post_load_float: true
+      absolute_value: true
+
+    - raw_name: Election Type
+      type: str
+
+    - raw_name: Election Year
+      type: str
+      standard_name: reported_election_year
+
+    - raw_name: Transaction Description
+      type: str
+      standard_name: description
+
+    - raw_name: Amended
+      type: str
+
+    - raw_name: Timed Report Name
+      type: str
+
+    - raw_name: Timed Report Filed Date
+      type: str
+
+    - raw_name: Report Name
+      type: str
+
+    - raw_name: Report Filed Date
+      type: str
+
+  column_order:
+    - Filing Entity Id
+    - Filing Entity Name
+    - Campaign Committee Name
+    - Registration Type
+    - Registration Sub-Type
+    - Transaction ID
+    - Transaction Type
+    - Transaction Sub Type
+    - Purpose
+    - Number of Unitemized Transactions
+    - Payee Type
+    - Payee Last Name
+    - Payee First Name
+    - Payee Middle Name
+    - Payee Country
+    - Payee Address Line 1
+    - Payee Address Line 2
+    - Payee Address City
+    - Payee Address State
+    - Payee Address Zip Code
+    - Payee Occupation
+    - Payee Employer
+    - Credit Card Holder
+    - End Recipient Id
+    - End Recipient Type
+    - End Recipient Last Name
+    - End Recipient First Name
+    - End Recipient Middle Name
+    - End Recipient Country
+    - End Recipient Address 1
+    - End Recipient Address 2
+    - End Recipient City
+    - End Recipient State
+    - End Recipient Zip Code
+    - End Recipient Occupation
+    - End Recipient Transaction Amount
+    - End Recipient Transaction Description
+    - Candidate/Ballot Question/Constitutional Amendment
+    - Candidate/Measure Mentioned in the Independent Expenditure
+    - Candidate Office Sought
+    - Stance
+    - Transaction Date
+    - Transaction Amount
+    - Election Type
+    - Election Year
+    - Transaction Description
+    - Amended
+    - Timed Report Name
+    - Timed Report Filed Date
+    - Report Name
+    - Report Filed Date
+
+
+investments:
+  inherits: base
+  table_name: Transaction
+  path_pattern: "(?i)^\\d{4}/investments\\.csv$"
+  # money the committee placed with a bank or broker (60 rows in 2026, every
+  # one Transaction Type "Investment"); the committee is the payer
+  reported_by: donor
+  duplicate_columns:
+    recipient--transactor_type:
+      - recipient--transactor_type_specific
+  null_values:
+    recipient--address--zipcode:
+      - ""
+  overloaded_columns:
+    Institution/Person Holding Account Details Zip Code:
+      pattern: '^="(?P<institution_zipcode>[^"]*)"$'
+  enum_mapper:
+    transaction_type:
+      Investment: other
+    recipient--transactor_type:
+      Individual: Individual
+      Corporation / Business / Unregistered Committee: Organization
+      Financial Institution: Organization
+    recipient--transactor_type_specific:
+      Individual: Individual
+      Corporation / Business / Unregistered Committee: Corporation
+      Financial Institution: Corporation
+    donor--transactor_type_specific:
+      Candidate/Candidate Campaign Committee: Candidate Committee
+      Non-Candidate Committee: Committee
+  column_details:
+    - raw_name: Filing Entity Id
+      type: str
+      standard_name: donor_id
+
+    - raw_name: Filing Entity Name
+      type: str
+      standard_name: donor--full_name
+
+    - raw_name: Campaign Committee Name
+      type: str
+
+    - raw_name: Registration Type
+      type: str
+      standard_name: donor--transactor_type_specific
+
+    - raw_name: Registration Subtype
+      type: str
+
+    - raw_name: Transaction ID
+      type: str
+      standard_name: source_identifier
+
+    - raw_name: Transaction Type
+      type: str
+      standard_name: transaction_type
+
+    # "Certificate of Deposit", "Brokerage", or the broker's name
+    - raw_name: Investment Name
+      type: str
+
+    # masked: xxxxxx3862
+    - raw_name: Investment Account Number
+      type: str
+
+    - raw_name: Type of Institution/Person Holding Account Details
+      type: str
+      standard_name: recipient--transactor_type
+
+    - raw_name: Institution/Person Holding Account Details Last Name
+      type: str
+      standard_name: recipient--last_name
+
+    - raw_name: Institution/Person Holding Account Details First Name
+      type: str
+      standard_name: recipient--first_name
+
+    - raw_name: Institution/Person Holding Account Details Middle Name
+      type: str
+      standard_name: recipient--middle_name
+
+    - raw_name: Institution/Person Holding Account Details Country
+      type: str
+      standard_name: recipient--address--country
+
+    - raw_name: Institution/Person Holding Account Details Address 1
+      type: str
+      standard_name: recipient--address--line_1
+
+    - raw_name: Institution/Person Holding Account Details Address 2
+      type: str
+      standard_name: recipient--address--line_2
+
+    - raw_name: Institution/Person Holding Account Details City
+      type: str
+      standard_name: recipient--address--city
+
+    - raw_name: Institution/Person Holding Account Details State
+      type: str
+      standard_name: recipient--address--state
+
+    - raw_name: Institution/Person Holding Account Details Zip Code
+      type: str
+
+    - raw_name: institution_zipcode
+      type: str
+      standard_name: recipient--address--zipcode
+
+    - raw_name: Person Holding Account Details Occupation
+      type: str
+      standard_name: recipient--employer--role
+
+    - raw_name: Person Holding Account Details Employer
+      type: str
+      standard_name: recipient--employer--organization--full_name
+
+    # the date the investment was bought
+    - raw_name: Transaction Date
+      type: str
+      standard_name: date
+      date_format: "%m/%d/%Y"
+
+    - raw_name: Investment Transaction Amount
+      type: str
+      standard_name: amount
+      post_load_float: true
+
+    - raw_name: Person(s) Involved in Transaction
+      type: str
+
+    - raw_name: Profit/Loss
+      type: str
+
+    # "Primary - 2026", unlike the other two files
+    - raw_name: Election Type
+      type: str
+
+    - raw_name: Election Year
+      type: str
+      standard_name: reported_election_year
+
+    - raw_name: Investment Description
+      type: str
+      standard_name: description
+
+    - raw_name: Amended
+      type: str
+
+    - raw_name: Timed Report Name
+      type: str
+
+    - raw_name: Timed Report Filed Date
+      type: str
+
+    - raw_name: Report Name
+      type: str
+
+    - raw_name: Report Filed Date
+      type: str
+
+  column_order:
+    - Filing Entity Id
+    - Filing Entity Name
+    - Campaign Committee Name
+    - Registration Type
+    - Registration Subtype
+    - Transaction ID
+    - Transaction Type
+    - Investment Name
+    - Investment Account Number
+    - Type of Institution/Person Holding Account Details
+    - Institution/Person Holding Account Details Last Name
+    - Institution/Person Holding Account Details First Name
+    - Institution/Person Holding Account Details Middle Name
+    - Institution/Person Holding Account Details Country
+    - Institution/Person Holding Account Details Address 1
+    - Institution/Person Holding Account Details Address 2
+    - Institution/Person Holding Account Details City
+    - Institution/Person Holding Account Details State
+    - Institution/Person Holding Account Details Zip Code
+    - Person Holding Account Details Occupation
+    - Person Holding Account Details Employer
+    - Transaction Date
+    - Investment Transaction Amount
+    - Person(s) Involved in Transaction
+    - Profit/Loss
+    - Election Type
+    - Election Year
+    - Investment Description
+    - Amended
+    - Timed Report Name
+    - Timed Report Filed Date
+    - Report Name
+    - Report Filed Date
+
+
+# ---- legacy system, 2005-2021 (https://media.ethics.ga.gov/search/Campaign/) ----
+#
+# The collector exports each year's contribution and expenditure searches
+# (received dates 01/01 to 12/31 of the year, so a file's year is the year of
+# the money, not of a report). Observations from the 2020 contribution export
+# (400,994 rows) and the January 2020 expenditure export (4,464 rows):
+# - Every field is quoted; two contribution rows hold a stray double quote in
+#   a name ("Veterans" Memorial Coalition, Inc.") and are skipped as bad lines.
+# - Dates are M/D/YYYY with a time, nearly always 12:00:00 AM.
+# - Amounts are plain numbers with four decimals (500.0000), never negative
+#   in either export. A contribution row has Cash_Amount or In_Kind_Amount,
+#   never both (0 of 400,992 rows), the zero one being the unused slot; an
+#   expenditure row has Paid or Other in the same way.
+# - There is no transaction id. Expenditure rows have Key and Ref, but Key
+#   repeats within a filer (20 of 4,464 rows), so neither is mapped.
+# - 8,795 of the 2020 contribution rows (2.2%) repeat another row exactly.
+#   Nothing in the row tells a repeated small contribution from an export
+#   duplicate, so they are kept.
+# - FilerID starts with C for a candidate (68,057 contribution rows) and NC
+#   for a non-candidate committee (332,935), which is the only type
+#   information about the filer; the contributor has no type column.
+# - LastName holds the whole name of an organization (27,181 contribution
+#   rows have no FirstName).
+# - Expenditure Type counts (Jan 2020): Expenditure 3,958; End Recipient 368;
+#   Reimbursement 55; In-Kind 30; Refund 22; Credit Card 16; Loan Repayment
+#   8; Deferred Payment 5; Payment on Deferred Expense 1; 3rd Party 1. End
+#   Recipient rows itemize what a Credit Card or Reimbursement row paid for
+#   (Ref is the parent's Key) with the amount in Other, so they repeat money
+#   the parent row already has and are filtered out. Refund rows are
+#   contributions the committee gave back ("Refund of contribution",
+#   "Contribution refund"), so they keep the file's direction.
+
+legacy_base:
+  meta: True
+  inherits: base
+  read_csv_params:
+    sep: ","
+    encoding: utf-8
+    on_bad_lines: warn
+    header: 0
+  # the filer's id names its kind: C2019001990, NC2018000098
+  overloaded_columns:
+    FilerID:
+      pattern: '^(?P<filer_kind>[A-Z]+)\d+$'
+
+
+legacy_contributions:
+  inherits: legacy_base
+  table_name: Transaction
+  path_pattern: "(?i)^\\d{4}/legacy_contributions\\.csv$"
+  # filed by the committee that received the money
+  reported_by: recipient
+  # a row has one of the two amounts; the zero one is an unused slot
+  null_values:
+    amount-1:
+      - 0.0
+    amount-2:
+      - 0.0
+  enum_mapper:
+    # 2020: Monetary 399,379; In-Kind 1,545; Common Source 42 (contributions
+    # attributed to one source); Credit Received on Loan 22 and Credit
+    # Received on Deferred Expense 4 (a lender or vendor wrote off what the
+    # committee owed; the file does not say more, so they are "other")
+    transaction_type:
+      Monetary: contribution
+      In-Kind: in_kind_contribution
+      Common Source: contribution
+      Credit Received on Loan: other
+      Credit Received on Deferred Expense: other
+    recipient--transactor_type_specific:
+      C: Candidate Committee
+      NC: Committee
+  column_details:
+    - raw_name: FilerID
+      type: str
+      standard_name: recipient_id
+
+    - raw_name: filer_kind
+      type: str
+      standard_name: recipient--transactor_type_specific
+
+    - raw_name: Type
+      type: str
+      standard_name: transaction_type
+
+    # the whole name for an organization
+    - raw_name: LastName
+      type: str
+      standard_name: donor--last_name
+
+    - raw_name: FirstName
+      type: str
+      standard_name: donor--first_name
+
+    - raw_name: Address
+      type: str
+      standard_name: donor--address--line_1
+
+    - raw_name: City
+      type: str
+      standard_name: donor--address--city
+
+    - raw_name: State
+      type: str
+      standard_name: donor--address--state
+
+    - raw_name: Zip
+      type: str
+      standard_name: donor--address--zipcode
+
+    # "PAC Affiliation" on the search form; free text on 14,900 of 400,992
+    # rows ("Public Affairs Consultant", "Republican State Leadership
+    # Committee"); no schema column
+    - raw_name: PAC
+      type: str
+
+    - raw_name: Occupation
+      type: str
+      standard_name: donor--employer--role
+
+    - raw_name: Employer
+      type: str
+      standard_name: donor--employer--organization--full_name
+
+    # the date received, which the search filters on
+    - raw_name: Date
+      type: str
+      standard_name: date
+      date_format: "%m/%d/%Y %I:%M:%S %p"
+
+    # Run-Off General, General, Primary, Special, ...; blank or a space on
+    # 42,005 of 400,992 rows
+    - raw_name: Election
+      type: str
+
+    - raw_name: Election_Year
+      type: str
+      standard_name: reported_election_year
+
+    - raw_name: Cash_Amount
+      type: Float64
+      standard_name: amount-1
+
+    - raw_name: In_Kind_Amount
+      type: Float64
+      standard_name: amount-2
+
+    - raw_name: In_Kind_Description
+      type: str
+      standard_name: description
+
+    # blank for non-candidate committees
+    - raw_name: Candidate_FirstName
+      type: str
+      standard_name: recipient--candidate--member--first_name
+
+    - raw_name: Candidate_MiddleName
+      type: str
+      standard_name: recipient--candidate--member--middle_name
+
+    - raw_name: Candidate_LastName
+      type: str
+      standard_name: recipient--candidate--member--last_name
+
+    - raw_name: Candidate_Suffix
+      type: str
+      standard_name: recipient--candidate--member--name_suffix
+
+    # blank on 4,934 of 400,992 rows, all candidates filing without a
+    # committee name
+    - raw_name: Committee_Name
+      type: str
+      standard_name: recipient--full_name
+
+  column_order:
+    - FilerID
+    - Type
+    - LastName
+    - FirstName
+    - Address
+    - City
+    - State
+    - Zip
+    - PAC
+    - Occupation
+    - Employer
+    - Date
+    - Election
+    - Election_Year
+    - Cash_Amount
+    - In_Kind_Amount
+    - In_Kind_Description
+    - Candidate_FirstName
+    - Candidate_MiddleName
+    - Candidate_LastName
+    - Candidate_Suffix
+    - Committee_Name
+
+
+legacy_expenditures:
+  inherits: legacy_base
+  table_name: Transaction
+  path_pattern: "(?i)^\\d{4}/legacy_expenditures\\.csv$"
+  # filed by the committee that paid
+  reported_by: donor
+  # End Recipient rows repeat the money of their Credit Card or Reimbursement
+  # parent row (see above)
+  filter:
+    Type:
+      NOT:
+        - End Recipient
+  null_values:
+    amount-1:
+      - 0.0
+    amount-2:
+      - 0.0
+  enum_mapper:
+    transaction_type:
+      Expenditure: expense
+      Reimbursement: expense
+      Credit Card: expense
+      3rd Party: expense
+      # an expense incurred but not yet paid (its amount is in Other), and
+      # the later payment of one (in Paid), so a deferred expense is counted
+      # when incurred and when paid: 5 and 1 rows in January 2020
+      Deferred Payment: expense
+      Payment on Deferred Expense: expense
+      # the committee gave goods or services rather than money
+      In-Kind: in_kind_contribution
+      Refund: refund
+      Loan Repayment: loan_payment
+    donor--transactor_type_specific:
+      C: Candidate Committee
+      NC: Committee
+  column_details:
+    - raw_name: FilerID
+      type: str
+      standard_name: donor_id
+
+    - raw_name: filer_kind
+      type: str
+      standard_name: donor--transactor_type_specific
+
+    - raw_name: Key
+      type: str
+
+    - raw_name: Ref
+      type: str
+
+    - raw_name: Type
+      type: str
+      standard_name: transaction_type
+
+    - raw_name: LastName
+      type: str
+      standard_name: recipient--last_name
+
+    - raw_name: FirstName
+      type: str
+      standard_name: recipient--first_name
+
+    - raw_name: Address
+      type: str
+      standard_name: recipient--address--line_1
+
+    - raw_name: City
+      type: str
+      standard_name: recipient--address--city
+
+    - raw_name: State
+      type: str
+      standard_name: recipient--address--state
+
+    - raw_name: Zip
+      type: str
+      standard_name: recipient--address--zipcode
+
+    # one field for either, so it fits neither employer column
+    - raw_name: Occupation_or_Employer
+      type: str
+
+    - raw_name: Date
+      type: str
+      standard_name: date
+      date_format: "%m/%d/%Y %I:%M:%S %p"
+
+    # free text ("Campaign contribution", "Parking")
+    - raw_name: Purpose
+      type: str
+      standard_name: description
+
+    # the amount paid; zero on In-Kind, Deferred Payment and End Recipient rows
+    - raw_name: Paid
+      type: Float64
+      standard_name: amount-1
+
+    # the item amount of In-Kind, Deferred Payment and End Recipient rows
+    - raw_name: Other
+      type: Float64
+      standard_name: amount-2
+
+    - raw_name: Election
+      type: str
+
+    - raw_name: Election_Year
+      type: str
+      standard_name: reported_election_year
+
+    - raw_name: Candidate_FirstName
+      type: str
+      standard_name: donor--candidate--member--first_name
+
+    - raw_name: Candidate_MiddleName
+      type: str
+      standard_name: donor--candidate--member--middle_name
+
+    - raw_name: Candidate_LastName
+      type: str
+      standard_name: donor--candidate--member--last_name
+
+    - raw_name: Candidate_Suffix
+      type: str
+      standard_name: donor--candidate--member--name_suffix
+
+    - raw_name: Committee_Name
+      type: str
+      standard_name: donor--full_name
+
+  column_order:
+    - FilerID
+    - Key
+    - Ref
+    - Type
+    - LastName
+    - FirstName
+    - Address
+    - City
+    - State
+    - Zip
+    - Occupation_or_Employer
+    - Date
+    - Purpose
+    - Paid
+    - Other
+    - Election
+    - Election_Year
+    - Candidate_FirstName
+    - Candidate_MiddleName
+    - Candidate_LastName
+    - Candidate_Suffix
+    - Committee_Name
